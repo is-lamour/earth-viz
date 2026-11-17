@@ -1,8 +1,10 @@
 //! Wind layer: a gridded u/v field (like GFS / Open-Meteo data) and flow particles.
 //!
-//! `WindSource` hides where the field comes from. `SyntheticWind` generates a plausible
-//! global circulation; a real downloader can implement the same trait later.
+//! `WindSource` hides where the field comes from: `SyntheticWind` generates a plausible
+//! global circulation, `GfsWind` loads the latest NOAA GFS analysis.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod gfs_source;
 pub mod particles;
 pub mod synthetic;
 

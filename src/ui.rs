@@ -4,6 +4,12 @@ use crate::camera::OrbitCamera;
 use crate::layers::ships::{Ship, ShipKind};
 use crate::sim::{format_duration_hours, format_utc, SimClock};
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindChoice {
+    Gfs,
+    Synthetic,
+}
+
 pub struct UiState {
     pub show_grid: bool,
     pub grid_spacing_deg: f32,
@@ -12,6 +18,7 @@ pub struct UiState {
     pub show_all_routes: bool,
     pub follow_selected: bool,
     pub show_wind: bool,
+    pub wind_choice: WindChoice,
     pub wind_particles: usize,
     pub wind_opacity: f32,
     pub fps: f32,
@@ -29,6 +36,7 @@ impl UiState {
             show_all_routes: true,
             follow_selected: false,
             show_wind: true,
+            wind_choice: WindChoice::Gfs,
             wind_particles: 8000,
             wind_opacity: 0.8,
             fps: 0.0,
@@ -101,8 +109,10 @@ pub fn draw(ctx: &egui::Context, state: &mut UiState, camera: &OrbitCamera, ship
             ui.heading("Wind");
             ui.horizontal(|ui| {
                 ui.checkbox(&mut state.show_wind, "Particles");
-                ui.label(format!("source: {}", ships.wind_source_name));
+                ui.selectable_value(&mut state.wind_choice, WindChoice::Gfs, "Real (NOAA GFS)");
+                ui.selectable_value(&mut state.wind_choice, WindChoice::Synthetic, "Synthetic");
             });
+            ui.small(ships.wind_source_name);
             ui.add_enabled(
                 state.show_wind,
                 egui::Slider::new(&mut state.wind_particles, 1000..=30000)

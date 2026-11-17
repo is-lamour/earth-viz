@@ -8,7 +8,7 @@ use crate::layers::wind::{particles, synthetic::SyntheticWind, WindSource};
 use crate::projection;
 use crate::render::{globe::GlobeFrame, globe::GlobeRenderer, ships::ShipsFrame, ships::ShipsRenderer, wind::WindFrame, wind::WindRenderer, Gpu};
 use crate::sim::SimClock;
-use crate::ui::{self, UiState};
+use crate::ui::{self, UiState, WindChoice};
 use anyhow::Result;
 use std::sync::Arc;
 use web_time::{Instant, SystemTime, UNIX_EPOCH};
@@ -49,6 +49,8 @@ pub struct Options {
     pub time_speed: Option<f64>,
     /// Number of wind particles (`--wind-particles N`).
     pub wind_particles: Option<usize>,
+    /// Start with the synthetic wind instead of NOAA GFS (`--synthetic-wind`, no network).
+    pub synthetic_wind: bool,
 }
 
 impl Options {
@@ -70,6 +72,7 @@ impl Options {
                     }
                     "--ships" => o.ships = args.next().and_then(|n| n.parse().ok()),
                     "--select" => o.select = args.next().and_then(|n| n.parse().ok()),
+                    "--synthetic-wind" => o.synthetic_wind = true,
                     "--wind-particles" => o.wind_particles = args.next().and_then(|n| n.parse().ok()),
                     "--time-speed" => o.time_speed = args.next().and_then(|n| n.parse().ok()),
                     other => log::warn!("unknown argument: {other}"),
@@ -107,6 +110,9 @@ struct Running {
     ship_source: Box<dyn ShipSource>,
     clock: SimClock,
     wind_source: Box<dyn WindSource>,
+    wind_choice: WindChoice,
+    /// Kept to rebuild the synthetic wind source when switching.
+    land_coverage: land::LandTexture,
     particles: particles::Particles,
     wind_segments: Vec<particles::Segment>,
     wind_renderer: WindRenderer,
@@ -294,7 +300,8 @@ impl Running {
         let egui_renderer =
             egui_wgpu::Renderer::new(&gpu.device, gpu.config.format, Default::default());
 
-        let wind_source: Box<dyn WindSource> = Box::new(SyntheticWind::new(&land_tex));
+        let wind_choice = if opts.synthetic_wind { WindChoice::Synthetic } else { WindChoice::Gfs };
+        let wind_source = make_wind_source(wind_choice, &land_tex);
         let wind_renderer =
             WindRenderer::new(&gpu.device, gpu.config.format, crate::render::DEPTH_FORMAT);
         let ships_renderer =
@@ -321,6 +328,8 @@ impl Running {
             ship_source,
             clock,
             wind_source,
+            wind_choice,
+            land_coverage: land_tex,
             particles: particles::Particles::new(10_000),
             wind_segments: Vec::new(),
             wind_renderer,
@@ -334,6 +343,7 @@ impl Running {
             },
             ui: {
                 let mut ui = UiState::new(backend);
+                ui.wind_choice = wind_choice;
                 if let Some(n) = opts.wind_particles {
                     ui.wind_particles = n;
                 }
@@ -361,6 +371,10 @@ impl Running {
         // --- Simulation
         let sim_dt = self.clock.advance(dt as f64);
         self.ship_source.update(sim_dt);
+        if self.ui.wind_choice != self.wind_choice {
+            self.wind_choice = self.ui.wind_choice;
+            self.wind_source = make_wind_source(self.wind_choice, &self.land_coverage);
+        }
         self.wind_source.update(self.clock.unix);
         if self.ui.show_wind {
             let h = self.gpu.config.height as f32;
@@ -595,6 +609,17 @@ impl Running {
             }
         }
         Ok(bench_done)
+    }
+}
+
+fn make_wind_source(choice: WindChoice, land: &land::LandTexture) -> Box<dyn WindSource> {
+    let synthetic = SyntheticWind::new(land);
+    match choice {
+        WindChoice::Synthetic => Box::new(synthetic),
+        #[cfg(not(target_arch = "wasm32"))]
+        WindChoice::Gfs => Box::new(crate::layers::wind::gfs_source::GfsWind::new(synthetic)),
+        #[cfg(target_arch = "wasm32")]
+        WindChoice::Gfs => Box::new(synthetic),
     }
 }
 

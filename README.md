@@ -5,7 +5,7 @@ Web Mercator map when zoomed in, with data layers on top (ships, wind, waves, cu
 It targets native Windows now and the browser (WASM/WebGL2) later.
 
 Status: stages 1–4 are done: **globe**, **globe → flat map**, **test ships and routes**,
-**wind particles** (synthetic field for now). See `TASK.md` for the roadmap.
+**wind particles** (real NOAA GFS wind, or a synthetic field offline). See `TASK.md` for the roadmap.
 
 ## Build and run
 
@@ -38,6 +38,7 @@ Options:
 | `--view LAT,LON,KM` | Start the camera above a point at the given altitude in km |
 | `--ships N` | Number of test ships (default 40) |
 | `--select ID` | Preselect a ship by id |
+| `--synthetic-wind` | Start with the synthetic wind (no network access) |
 | `--wind-particles N` | Number of wind particles (default 8000, up to 30000 in the UI) |
 | `--time-speed X` | Initial simulation speed (simulated seconds per real second) |
 | `RUST_LOG=debug` | More logging |
@@ -83,10 +84,18 @@ run at about 48 FPS.
   - `synthetic.rs`: `SyntheticWind` with trade winds, westerlies, polar easterlies, drifting
     meanders and six cyclones (counter-clockwise in the north, clockwise in the south), and
     weaker wind over land. The grid is recomputed every 15 simulated minutes.
+  - `gfs_source.rs`: `GfsWind`, the latest NOAA GFS analysis. It downloads in a background thread,
+    shows the synthetic field until the data arrives (or if the download fails), and checks for a
+    newer cycle every 30 minutes.
   - `particles.rs`: flow particles with trails, simulated on the CPU (WebGL2 has no compute
     shaders). Particles live in a cap that covers the current view, so density and on-screen
     speed don't depend on zoom.
 - `src/render/wind.rs` / `wind.wgsl`: all particle trail segments in one instanced draw, colored by speed.
+- `src/data/gfs.rs`: picks the GFS cycle (runs every 6 h, published ~4 h later, falls back to
+  older cycles) and downloads only 10 m UGRD/VGRD at 1° through the NOMADS GRIB filter
+  (~150 KB per cycle). It keeps the file in a disk cache and decodes GRIB2 with the `grib` crate
+  (pure Rust, no C libraries). Cache: `%LOCALAPPDATA%\earth-viz\cache` on Windows; only the
+  current cycle is kept.
 - `src/sim.rs`: simulation clock and UTC formatting.
 - `src/ui.rs`: egui panels.
 
@@ -102,6 +111,9 @@ Dependencies: wgpu 30, winit 0.30.13, egui/egui-wgpu/egui-winit 0.37. These vers
 | Land polygons `assets/ne_110m_land.geojson` | [Natural Earth](https://www.naturalearthdata.com/) 1:110m | Public domain |
 | Port and sea-lane coordinates | Approximate positions entered by hand | — |
 | Ships | Generated (fictional names, simulated movement) | — |
-| Wind | Synthetic, generated at runtime (real data: planned) | — |
+| Wind (real) | [NOAA NCEP GFS](https://www.nco.ncep.noaa.gov/pmb/products/gfs/) 1° analysis, 10 m wind, via [NOMADS](https://nomads.ncep.noaa.gov/) | Public domain (US government work) |
+| Wind (offline) | Synthetic, generated at runtime | — |
 
-The data is embedded into the binary. No network access is needed at runtime.
+Land and routes are embedded into the binary. The only network access is the GFS wind download
+(native build, HTTPS via `ureq`). Without network the app falls back to the synthetic wind.
+Wind is the analysis for the latest cycle; the simulated clock does not change it.
