@@ -33,6 +33,8 @@ pub struct GlobeFrame {
     pub morph: f32,
     /// Wave height overlay opacity (0 = off).
     pub waves_opacity: f32,
+    /// Temperature anomaly overlay opacity (0 = off).
+    pub climate_opacity: f32,
 }
 
 pub struct GlobeRenderer {
@@ -44,7 +46,13 @@ pub struct GlobeRenderer {
     bind_group: wgpu::BindGroup,
     encode_gamma: bool,
     wave_tex: wgpu::Texture,
+    climate_tex: wgpu::Texture,
 }
+
+/// Climate overlay: 2° cells, anomaly range mapped to 0..1.
+const CLIMATE_W: u32 = 180;
+const CLIMATE_H: u32 = 90;
+const CLIMATE_RANGE_C: f32 = 6.0; // -6..+6 °C
 
 /// Wave overlay texture size (0.5° grid) and the height that maps to 1.0.
 const WAVE_W: u32 = 720;
@@ -151,6 +159,27 @@ impl GlobeRenderer {
             &vec![0u8; (WAVE_W * WAVE_H * 2) as usize],
         );
         let wave_view = wave_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        // Climate overlay: R = (anomaly + range) / (2 range), G = valid mask. Starts empty.
+        let climate_tex = device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("temperature anomaly"),
+                size: wgpu::Extent3d {
+                    width: CLIMATE_W,
+                    height: CLIMATE_H,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rg8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &vec![0u8; (CLIMATE_W * CLIMATE_H * 2) as usize],
+        );
+        let climate_view = climate_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
         let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globe globals"),
@@ -198,6 +227,16 @@ impl GlobeRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -219,6 +258,10 @@ impl GlobeRenderer {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(&wave_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&climate_view),
                 },
             ],
         });
@@ -278,7 +321,36 @@ impl GlobeRenderer {
             bind_group,
             encode_gamma: !color_format.is_srgb(),
             wave_tex,
+            climate_tex,
         }
+    }
+
+    /// Upload a temperature anomaly grid: 90 rows (lat 89..-89) × 180 cols (lon -179..179), °C.
+    pub fn set_climate(&self, queue: &wgpu::Queue, values: &[f32]) {
+        if values.len() != (CLIMATE_W * CLIMATE_H) as usize {
+            log::warn!("climate grid has unexpected size {}", values.len());
+            return;
+        }
+        let mut data = Vec::with_capacity(values.len() * 2);
+        for &a in values {
+            if a.is_finite() {
+                let x = ((a + CLIMATE_RANGE_C) / (2.0 * CLIMATE_RANGE_C)).clamp(0.0, 1.0);
+                data.push((x * 255.0).round() as u8);
+                data.push(255);
+            } else {
+                data.extend_from_slice(&[0, 0]);
+            }
+        }
+        queue.write_texture(
+            self.climate_tex.as_image_copy(),
+            &data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(CLIMATE_W * 2),
+                rows_per_image: Some(CLIMATE_H),
+            },
+            self.climate_tex.size(),
+        );
     }
 
     /// Upload a wave-height grid (must be WAVE_W × WAVE_H; NaN = land).
@@ -329,7 +401,7 @@ impl GlobeRenderer {
                 frame.morph,
                 0.0,
             ],
-            overlay: [frame.waves_opacity, WAVE_MAX_M, 0.0, 0.0],
+            overlay: [frame.waves_opacity, WAVE_MAX_M, frame.climate_opacity, CLIMATE_RANGE_C],
         };
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&g));
     }

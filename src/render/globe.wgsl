@@ -13,7 +13,8 @@ struct Globals {
     params: vec4<f32>,
     // x = center lon, y = center lat (radians), z = morph t, w reserved.
     morph: vec4<f32>,
-    // x = wave overlay opacity, y = wave height (m) that maps to 1.0 in the texture.
+    // x = wave overlay opacity, y = wave height (m) that maps to 1.0 in the texture,
+    // z = temperature anomaly overlay opacity, w = anomaly range (°C) mapped to 0..1 as ±w.
     overlay: vec4<f32>,
 };
 
@@ -22,6 +23,36 @@ struct Globals {
 @group(0) @binding(2) var land_sampler: sampler;
 // R = wave height / overlay.y, G = valid (ocean) mask; bilinear filtering keeps R/G exact.
 @group(0) @binding(3) var wave_tex: texture_2d<f32>;
+// R = (anomaly + range) / (2 range), G = valid mask.
+@group(0) @binding(4) var climate_tex: texture_2d<f32>;
+
+// Temperature anomaly (°C) -> diverging color (linear space): blue = colder, red = warmer.
+fn anomaly_color(a: f32) -> vec3<f32> {
+    let stops = array<vec4<f32>, 9>(
+        vec4<f32>(-4.0, 0.10, 0.15, 0.55),
+        vec4<f32>(-2.0, 0.25, 0.45, 0.85),
+        vec4<f32>(-1.0, 0.55, 0.75, 0.95),
+        vec4<f32>(-0.25, 0.92, 0.95, 0.98),
+        vec4<f32>(0.25, 0.98, 0.95, 0.88),
+        vec4<f32>(1.0, 1.00, 0.80, 0.45),
+        vec4<f32>(2.0, 0.98, 0.50, 0.25),
+        vec4<f32>(3.0, 0.85, 0.20, 0.15),
+        vec4<f32>(4.5, 0.55, 0.05, 0.10),
+    );
+    var c = stops[8].yzw;
+    if a <= stops[0].x {
+        c = stops[0].yzw;
+    } else {
+        for (var i = 0u; i < 8u; i++) {
+            if a < stops[i + 1u].x {
+                let f = (a - stops[i].x) / (stops[i + 1u].x - stops[i].x);
+                c = mix(stops[i].yzw, stops[i + 1u].yzw, f);
+                break;
+            }
+        }
+    }
+    return c * c;
+}
 
 // Significant wave height (m) -> color (linear space).
 fn wave_color(h: f32) -> vec3<f32> {
@@ -101,18 +132,31 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let land_color = mix(LAND_COLOR, ICE_COLOR, ice);
     var color = mix(OCEAN_COLOR, land_color, land);
 
-    // Wave height overlay over the ocean.
-    let wv = textureSample(wave_tex, land_sampler, uv).rg;
-    let wave_h = select(0.0, wv.r / max(wv.g, 1e-3) * globals.overlay.y, wv.g > 0.01);
-    let wave_a = globals.overlay.x * smoothstep(0.15, 0.6, wv.g) * (1.0 - land);
-    color = mix(color, wave_color(wave_h), wave_a);
-
     // Day / night terminator.
     let n = normalize(in.geo_normal);
     let ndl = dot(n, globals.sun.xyz);
     let day = smoothstep(-0.12, 0.12, ndl);
     let lit = mix(0.18, 1.0, day) * (0.85 + 0.15 * max(ndl, 0.0));
     color = color * mix(1.0, lit, globals.sun.w);
+    // Data overlays are dimmed only slightly at night so their colors stay readable.
+    let overlay_lit = mix(1.0, max(lit, 0.7), globals.sun.w);
+
+    // Wave height overlay over the ocean.
+    let wv = textureSample(wave_tex, land_sampler, uv).rg;
+    let wave_h = select(0.0, wv.r / max(wv.g, 1e-3) * globals.overlay.y, wv.g > 0.01);
+    let wave_a = globals.overlay.x * smoothstep(0.15, 0.6, wv.g) * (1.0 - land);
+    color = mix(color, wave_color(wave_h) * overlay_lit, wave_a);
+
+    // Temperature anomaly overlay (land and ocean). Nearest-looking 2° cells are fine here;
+    // bilinear filtering gives smooth transitions.
+    let cv = textureSample(climate_tex, land_sampler, uv).rg;
+    let anom = (cv.r / max(cv.g, 1e-3) * 2.0 - 1.0) * globals.overlay.w;
+    let clim_a = globals.overlay.z * smoothstep(0.2, 0.7, cv.g);
+    color = mix(color, anomaly_color(anom) * overlay_lit, clim_a);
+    // Thin dark coastline under data overlays, so geography stays readable.
+    let coast = 1.0 - smoothstep(0.0, 1.5 * aa, abs(cov - 0.5));
+    color = color * (1.0 - 0.6 * coast * max(clim_a, wave_a));
+
 
     // Graticule, anti-aliased with screen-space derivatives (computed unconditionally:
     // derivatives must be in uniform control flow). 360 is a multiple of every allowed

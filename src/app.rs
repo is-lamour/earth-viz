@@ -3,6 +3,7 @@
 use crate::camera::OrbitCamera;
 use crate::data::land;
 use crate::geo;
+use crate::layers::climate::ClimateLayer;
 use crate::layers::ocean::OceanLayer;
 use crate::layers::ships::{test_ships::TestShips, ShipSource};
 use crate::layers::wind::{particles, synthetic::SyntheticWind, WindSource};
@@ -60,6 +61,8 @@ pub struct Options {
     pub currents: bool,
     /// Turn off wind particles at start (`--no-wind`).
     pub no_wind: bool,
+    /// Show the temperature anomaly for a year at start (`--climate YEAR`).
+    pub climate_year: Option<i32>,
 }
 
 impl Options {
@@ -85,6 +88,7 @@ impl Options {
                     "--waves" => o.waves = true,
                     "--currents" => o.currents = true,
                     "--no-wind" => o.no_wind = true,
+                    "--climate" => o.climate_year = args.next().and_then(|n| n.parse().ok()),
                     "--offline" => {
                         o.offline = true;
                         o.synthetic_wind = true;
@@ -133,6 +137,8 @@ struct Running {
     wind_segments: Vec<particles::Segment>,
     wind_renderer: WindRenderer,
     ocean: OceanLayer,
+    climate: ClimateLayer,
+    climate_uploaded: u64,
     waves_uploaded: u64,
     current_particles: particles::Particles,
     current_segments: Vec<particles::Segment>,
@@ -357,6 +363,8 @@ impl Running {
             wind_segments: Vec::new(),
             wind_renderer,
             ocean: OceanLayer::new(!opts.offline),
+            climate: ClimateLayer::new(!opts.offline),
+            climate_uploaded: 0,
             waves_uploaded: 0,
             current_particles: particles::Particles::new(6_000),
             current_segments: Vec::new(),
@@ -375,6 +383,10 @@ impl Running {
                 ui.show_waves = opts.waves;
                 ui.show_currents = opts.currents;
                 ui.show_wind = !opts.no_wind;
+                if let Some(y) = opts.climate_year {
+                    ui.show_climate = true;
+                    ui.climate_year = y;
+                }
                 if let Some(n) = opts.wind_particles {
                     ui.wind_particles = n;
                 }
@@ -421,6 +433,18 @@ impl Running {
             self.particles.segments(&mut self.wind_segments);
         } else {
             self.wind_segments.clear();
+        }
+
+        // --- Climate: load the selected year on demand
+        if self.ui.show_climate {
+            self.climate.update(self.ui.climate_year);
+        }
+        if self.climate.version != self.climate_uploaded {
+            self.climate_uploaded = self.climate.version;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(g) = &self.climate.grid {
+                self.globe.set_climate(&self.gpu.queue, &g.values);
+            }
         }
 
         // --- Ocean: waves overlay texture and current particles
@@ -471,6 +495,12 @@ impl Running {
             source_name: self.ship_source.name(),
             wind_source_name: self.wind_source.name(),
             wind_at_center: self.wind_source.field().sample(self.camera.center),
+            climate: ui::ClimateUi {
+                status: self.climate.status(),
+                first_year: self.climate.first_year(),
+                last_year: self.climate.last_year(),
+                readout: self.climate.readout(self.camera.center.lat, self.camera.center.lon),
+            },
             ocean: ui::OceanUi {
                 waves_status: self.ocean.waves_status(),
                 currents_status: self.ocean.currents_status(),
@@ -534,6 +564,7 @@ impl Running {
                 center: self.camera.center,
                 morph: self.camera.morph(),
                 waves_opacity: if self.ui.show_waves { self.ui.waves_opacity } else { 0.0 },
+                climate_opacity: if self.ui.show_climate { self.ui.climate_opacity } else { 0.0 },
             },
         );
 

@@ -4,9 +4,9 @@ A 3D globe in Rust (wgpu + winit + egui) that will smoothly unfold into a flat
 Web Mercator map when zoomed in, with data layers on top (ships, wind, waves, currents, climate).
 It targets native Windows now and the browser (WASM/WebGL2) later.
 
-Status: stages 1–5 are done: **globe**, **globe → flat map**, **test ships and routes**,
+Status: stages 1–6 are done: **globe**, **globe → flat map**, **test ships and routes**,
 **wind particles** (real NOAA GFS wind, or a synthetic field offline), **waves and currents**
-(NOAA data). See `TASK.md` for the roadmap.
+(NOAA data), **climate** (NASA GISTEMP temperature anomalies by year). See `TASK.md` for the roadmap.
 
 ## Build and run
 
@@ -29,6 +29,9 @@ Controls:
   The Wind section shows wind speed and direction at the view center and the color scale.
 - The Ocean section turns on the wave height overlay and current particles, and shows waves
   (height, direction, period) and current at the view center. Both are off by default.
+- The Climate section shows the annual surface temperature anomaly vs 1951–1980 for a year from
+  1880 to the latest one (slider plus `<` `>` buttons), the global mean and the value at the view
+  center. Each year is downloaded on first use (10–20 s, the server is slow) and then cached.
 
 Options:
 
@@ -43,6 +46,7 @@ Options:
 | `--select ID` | Preselect a ship by id |
 | `--offline` | No network access: synthetic wind, no waves or currents |
 | `--waves`, `--currents`, `--no-wind` | Layers on/off at start |
+| `--climate YEAR` | Show the temperature anomaly for YEAR at start |
 | `--synthetic-wind` | Start with the synthetic wind (no network access) |
 | `--wind-particles N` | Number of wind particles (default 8000, up to 30000 in the UI) |
 | `--time-speed X` | Initial simulation speed (simulated seconds per real second) |
@@ -106,6 +110,12 @@ and about 58 FPS on GL.
   ERDDAP dataset `nesdisSSH1day`. The query uses stride 4 (~1°), and u and v are fetched in
   parallel. The dataset lags real time by several weeks. The server is slow (~40 s on first
   load), so data is cached for 12 h.
+- `src/data/climate.rs`: NASA GISTEMP v4 (1200 km, land+ocean, 2°) through the NOAA PSL OPeNDAP
+  mirror (data.giss.nasa.gov was unreachable from the dev machine). It requests only the 12 months
+  of a year (~780 KB, binary `.dods`, parsed by hand), averages them per cell, and caches the
+  annual grid on disk.
+- `src/layers/climate.rs`: loads the selected year on demand (one request at a time, the latest
+  wish wins); the globe shader draws it as a diverging blue–red overlay with a thin coastline.
 - `src/data/grid.rs`: scalar lat/lon grid and binning of scattered points (circular mean for directions).
 - `src/layers/ocean.rs`: ocean layer state; waves go to the globe shader as an overlay texture
   (height + ocean mask, so coastlines blend cleanly), and currents reuse the particle system.
@@ -132,9 +142,10 @@ Dependencies: wgpu 30, winit 0.30.13, egui/egui-wgpu/egui-winit 0.37. These vers
 | Wind (real) | [NOAA NCEP GFS](https://www.nco.ncep.noaa.gov/pmb/products/gfs/) 1° analysis, 10 m wind, via [NOMADS](https://nomads.ncep.noaa.gov/) | Public domain (US government work) |
 | Wind (offline) | Synthetic, generated at runtime | — |
 | Waves | [NOAA NCEP GFS-Wave (WAVEWATCH III)](https://polar.ncep.noaa.gov/waves/) 0.25° analysis via NOMADS | Public domain (US government work) |
+| Temperature anomalies | [NASA GISS GISTEMP v4](https://data.giss.nasa.gov/gistemp/), distributed by [NOAA PSL](https://psl.noaa.gov/data/gridded/data.gistemp.html) | Public domain (US government work) |
 | Currents | [NOAA CoastWatch](https://coastwatch.noaa.gov/) ERDDAP `nesdisSSH1day`, geostrophic currents from satellite altimetry | Public domain (US government work) |
 
-Land and routes are embedded into the binary. Network access is used only for wind, waves and
-currents (native build, HTTPS via `ureq`). Without network the app falls back to the synthetic
+Land and routes are embedded into the binary. Network access is used only for wind, waves,
+currents and climate data (native build, HTTPS via `ureq`). Without network the app falls back to the synthetic
 wind and shows waves/currents as unavailable.
 Wind is the analysis for the latest cycle; the simulated clock does not change it.

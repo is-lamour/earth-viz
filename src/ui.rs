@@ -25,6 +25,9 @@ pub struct UiState {
     pub waves_opacity: f32,
     pub show_currents: bool,
     pub current_particles: usize,
+    pub show_climate: bool,
+    pub climate_year: i32,
+    pub climate_opacity: f32,
     pub fps: f32,
     pub frame_ms: f32,
     pub backend: String,
@@ -47,6 +50,9 @@ impl UiState {
             waves_opacity: 0.75,
             show_currents: false,
             current_particles: 6000,
+            show_climate: false,
+            climate_year: 2024,
+            climate_opacity: 0.8,
             fps: 0.0,
             frame_ms: 0.0,
             backend,
@@ -61,9 +67,18 @@ pub struct ShipsUi<'a> {
     /// (u, v) m/s at the camera center.
     pub wind_at_center: (f32, f32),
     pub ocean: OceanUi,
+    pub climate: ClimateUi,
     pub clock: &'a mut SimClock,
     /// Selected ship id.
     pub selected: &'a mut Option<u32>,
+}
+
+pub struct ClimateUi {
+    pub status: String,
+    pub first_year: i32,
+    pub last_year: i32,
+    /// (year, global mean °C, value at view center °C) of the loaded grid.
+    pub readout: Option<(i32, Option<f32>, f32)>,
 }
 
 pub struct OceanUi {
@@ -218,6 +233,47 @@ pub fn draw(ctx: &egui::Context, state: &mut UiState, camera: &OrbitCamera, ship
                         speed * 1.943_844
                     ));
                 }
+            }
+
+            ui.separator();
+            ui.heading("Climate");
+            let cl = &ships.climate;
+            ui.checkbox(&mut state.show_climate, "Temperature anomaly (vs 1951–1980)");
+            ui.add_enabled_ui(state.show_climate, |ui| {
+                state.climate_year = state.climate_year.clamp(cl.first_year, cl.last_year);
+                ui.add(egui::Slider::new(&mut state.climate_year, cl.first_year..=cl.last_year).text("year"));
+                ui.horizontal(|ui| {
+                    if ui.button("<").clicked() {
+                        state.climate_year = (state.climate_year - 1).max(cl.first_year);
+                    }
+                    if ui.button(">").clicked() {
+                        state.climate_year = (state.climate_year + 1).min(cl.last_year);
+                    }
+                    ui.add(egui::Slider::new(&mut state.climate_opacity, 0.1..=1.0).text("opacity"));
+                });
+            });
+            if state.show_climate {
+                ui.small(&cl.status);
+                if let Some((year, global, here)) = cl.readout {
+                    let global = global.map(|g| format!("{g:+.2} °C")).unwrap_or("—".into());
+                    let here = if here.is_finite() { format!("{here:+.1} °C") } else { "no data".into() };
+                    ui.label(format!("{year}: global mean {global}, at center {here}"));
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (label, [r, g, b]) in [
+                        ("-4", [26, 38, 140]),
+                        ("-2", [64, 115, 217]),
+                        ("-1", [140, 191, 242]),
+                        ("0", [242, 242, 230]),
+                        ("+1", [255, 204, 115]),
+                        ("+2", [250, 128, 64]),
+                        ("+3", [217, 51, 38]),
+                        ("+4.5 °C", [140, 13, 26]),
+                    ] {
+                        ui.colored_label(egui::Color32::from_rgb(r, g, b), label);
+                    }
+                });
             }
 
             ui.separator();

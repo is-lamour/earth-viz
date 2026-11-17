@@ -5,6 +5,8 @@ pub mod grid;
 
 // Network data sources (native only; the browser build will fetch differently).
 #[cfg(not(target_arch = "wasm32"))]
+pub mod climate;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod currents;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fetch;
