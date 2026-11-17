@@ -164,6 +164,19 @@ impl OrbitCamera {
         self.shift(ax * d, -ay * d);
     }
 
+    /// Degrees of arc per screen pixel at the view center.
+    pub fn degrees_per_pixel(&self, viewport_height: f32) -> f32 {
+        self.units_per_pixel(viewport_height).to_degrees()
+    }
+
+    /// Angular radius (radians) of a cap around the center that covers the visible surface.
+    pub fn view_radius(&self, aspect: f32) -> f32 {
+        let flat = self.altitude * (self.fov_y / 2.0).tan() * aspect.max(1.0) * 1.5;
+        // On the globe nothing beyond the horizon is visible.
+        let horizon = (1.0 / (1.0 + self.altitude)).acos();
+        flat.min(horizon).max(1e-4)
+    }
+
     /// Web-map-like zoom level (≈1 = whole globe).
     pub fn zoom_level(&self) -> f32 {
         (2.0 / self.altitude).log2() + 1.0

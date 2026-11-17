@@ -11,6 +11,9 @@ pub struct UiState {
     pub show_ships: bool,
     pub show_all_routes: bool,
     pub follow_selected: bool,
+    pub show_wind: bool,
+    pub wind_particles: usize,
+    pub wind_opacity: f32,
     pub fps: f32,
     pub frame_ms: f32,
     pub backend: String,
@@ -25,6 +28,9 @@ impl UiState {
             show_ships: true,
             show_all_routes: true,
             follow_selected: false,
+            show_wind: true,
+            wind_particles: 8000,
+            wind_opacity: 0.8,
             fps: 0.0,
             frame_ms: 0.0,
             backend,
@@ -35,6 +41,9 @@ impl UiState {
 pub struct ShipsUi<'a> {
     pub ships: &'a [Ship],
     pub source_name: &'a str,
+    pub wind_source_name: &'a str,
+    /// (u, v) m/s at the camera center.
+    pub wind_at_center: (f32, f32),
     pub clock: &'a mut SimClock,
     /// Selected ship id.
     pub selected: &'a mut Option<u32>,
@@ -87,6 +96,42 @@ pub fn draw(ctx: &egui::Context, state: &mut UiState, camera: &OrbitCamera, ship
             };
             ui.label(format!("View: {mode} (t = {t:.2})"));
             ui.small("LMB drag: rotate / pan · wheel: zoom to cursor · click: select ship");
+
+            ui.separator();
+            ui.heading("Wind");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut state.show_wind, "Particles");
+                ui.label(format!("source: {}", ships.wind_source_name));
+            });
+            ui.add_enabled(
+                state.show_wind,
+                egui::Slider::new(&mut state.wind_particles, 1000..=30000)
+                    .logarithmic(true)
+                    .text("count"),
+            );
+            ui.add_enabled(
+                state.show_wind,
+                egui::Slider::new(&mut state.wind_opacity, 0.1..=1.0).text("opacity"),
+            );
+            let (u, v) = ships.wind_at_center;
+            let (speed, from) = crate::layers::wind::speed_and_direction(u, v);
+            ui.label(format!(
+                "At center: {speed:.1} m/s ({:.0} kn) from {from:.0}°",
+                speed * 1.943_844
+            ));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (label, [r, g, b]) in [
+                    ("0", [115, 153, 255]),
+                    ("5", [102, 242, 255]),
+                    ("10", [128, 255, 128]),
+                    ("15", [255, 242, 102]),
+                    ("20", [255, 140, 64]),
+                    ("25+ m/s", [255, 89, 204]),
+                ] {
+                    ui.colored_label(egui::Color32::from_rgb(r, g, b), label);
+                }
+            });
 
             ui.separator();
             ui.heading("Ships");

@@ -4,8 +4,9 @@ use crate::camera::OrbitCamera;
 use crate::data::land;
 use crate::geo;
 use crate::layers::ships::{test_ships::TestShips, ShipSource};
+use crate::layers::wind::{particles, synthetic::SyntheticWind, WindSource};
 use crate::projection;
-use crate::render::{globe::GlobeFrame, globe::GlobeRenderer, ships::ShipsFrame, ships::ShipsRenderer, Gpu};
+use crate::render::{globe::GlobeFrame, globe::GlobeRenderer, ships::ShipsFrame, ships::ShipsRenderer, wind::WindFrame, wind::WindRenderer, Gpu};
 use crate::sim::SimClock;
 use crate::ui::{self, UiState};
 use anyhow::Result;
@@ -46,6 +47,8 @@ pub struct Options {
     pub select: Option<u32>,
     /// Initial simulation speed (`--time-speed X`).
     pub time_speed: Option<f64>,
+    /// Number of wind particles (`--wind-particles N`).
+    pub wind_particles: Option<usize>,
 }
 
 impl Options {
@@ -67,6 +70,7 @@ impl Options {
                     }
                     "--ships" => o.ships = args.next().and_then(|n| n.parse().ok()),
                     "--select" => o.select = args.next().and_then(|n| n.parse().ok()),
+                    "--wind-particles" => o.wind_particles = args.next().and_then(|n| n.parse().ok()),
                     "--time-speed" => o.time_speed = args.next().and_then(|n| n.parse().ok()),
                     other => log::warn!("unknown argument: {other}"),
                 }
@@ -102,6 +106,10 @@ struct Running {
     ships_renderer: ShipsRenderer,
     ship_source: Box<dyn ShipSource>,
     clock: SimClock,
+    wind_source: Box<dyn WindSource>,
+    particles: particles::Particles,
+    wind_segments: Vec<particles::Segment>,
+    wind_renderer: WindRenderer,
     /// Selected ship id.
     selected: Option<u32>,
     egui_ctx: egui::Context,
@@ -286,6 +294,9 @@ impl Running {
         let egui_renderer =
             egui_wgpu::Renderer::new(&gpu.device, gpu.config.format, Default::default());
 
+        let wind_source: Box<dyn WindSource> = Box::new(SyntheticWind::new(&land_tex));
+        let wind_renderer =
+            WindRenderer::new(&gpu.device, gpu.config.format, crate::render::DEPTH_FORMAT);
         let ships_renderer =
             ShipsRenderer::new(&gpu.device, gpu.config.format, crate::render::DEPTH_FORMAT);
         let ship_source: Box<dyn ShipSource> =
@@ -309,6 +320,10 @@ impl Running {
             ships_renderer,
             ship_source,
             clock,
+            wind_source,
+            particles: particles::Particles::new(10_000),
+            wind_segments: Vec::new(),
+            wind_renderer,
             selected: opts.select,
             egui_ctx,
             egui_state,
@@ -317,7 +332,13 @@ impl Running {
                 Some((lat, lon, km)) => OrbitCamera::looking_at(crate::geo::LatLon::new(lat, lon), km),
                 None => OrbitCamera::default(),
             },
-            ui: UiState::new(backend),
+            ui: {
+                let mut ui = UiState::new(backend);
+                if let Some(n) = opts.wind_particles {
+                    ui.wind_particles = n;
+                }
+                ui
+            },
             cursor: None,
             press_pos: None,
             last_move: now,
@@ -340,6 +361,21 @@ impl Running {
         // --- Simulation
         let sim_dt = self.clock.advance(dt as f64);
         self.ship_source.update(sim_dt);
+        self.wind_source.update(self.clock.unix);
+        if self.ui.show_wind {
+            let h = self.gpu.config.height as f32;
+            let cap = particles::ViewCap {
+                center: self.camera.center,
+                radius: self.camera.view_radius(self.gpu.aspect()),
+                deg_per_px: self.camera.degrees_per_pixel(h),
+                max_lat: geo::MERCATOR_MAX_LAT,
+            };
+            self.particles
+                .update(self.wind_source.field(), &cap, self.ui.wind_particles, dt);
+            self.particles.segments(&mut self.wind_segments);
+        } else {
+            self.wind_segments.clear();
+        }
         if self.ui.follow_selected {
             if let Some(i) = self.selected_index() {
                 let pos = self.ship_source.ships()[i].position;
@@ -362,6 +398,8 @@ impl Running {
         let ships_ui = ui::ShipsUi {
             ships: self.ship_source.ships(),
             source_name: self.ship_source.name(),
+            wind_source_name: self.wind_source.name(),
+            wind_at_center: self.wind_source.field().sample(self.camera.center),
             clock: &mut self.clock,
             selected: &mut self.selected,
         };
@@ -410,6 +448,20 @@ impl Running {
             },
         );
 
+        self.wind_renderer.prepare(
+            &self.gpu.device,
+            &self.gpu.queue,
+            &WindFrame {
+                segments: &self.wind_segments,
+                view_proj,
+                center: self.camera.center,
+                morph: self.camera.morph(),
+                altitude: self.camera.altitude,
+                viewport: [self.gpu.config.width as f32, self.gpu.config.height as f32],
+                pixels_per_point: full.pixels_per_point,
+                opacity: self.ui.wind_opacity,
+            },
+        );
         let selected_index = self.selected_index();
         let show_ships = self.ui.show_ships;
         self.ships_renderer.prepare(
@@ -476,6 +528,7 @@ impl Running {
                 multiview_mask: None,
             });
             self.globe.draw(&mut pass);
+            self.wind_renderer.draw(&mut pass);
             if show_ships {
                 self.ships_renderer.draw(&mut pass);
             }

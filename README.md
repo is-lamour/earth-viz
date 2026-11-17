@@ -4,8 +4,8 @@ A 3D globe in Rust (wgpu + winit + egui) that will smoothly unfold into a flat
 Web Mercator map when zoomed in, with data layers on top (ships, wind, waves, currents, climate).
 It targets native Windows now and the browser (WASM/WebGL2) later.
 
-Status: **stage 1 (globe)**, **stage 2 (globe → flat map)** and **stage 3 (test ships and routes)**
-are done. See `TASK.md` for the roadmap.
+Status: stages 1–4 are done: **globe**, **globe → flat map**, **test ships and routes**,
+**wind particles** (synthetic field for now). See `TASK.md` for the roadmap.
 
 ## Build and run
 
@@ -23,8 +23,9 @@ Controls:
   flattens smoothly, and above zoom 5 it is a flat Web Mercator map (latitude limited to ±85°).
 - Click a ship to select it. Its route is highlighted and the "Ship" panel shows name, speed,
   course, sailed distance and ETA. "Follow with camera" keeps the ship centered.
-- The main panel toggles the graticule, day/night, ships and routes, and sets the simulation
-  speed (pause, ×1 … ×10k). Day/night follows the simulated clock.
+- The main panel toggles the graticule, day/night, wind particles, ships and routes, and sets
+  the simulation speed (pause, ×1 … ×10k). Day/night and the wind field follow the simulated clock.
+  The Wind section shows wind speed and direction at the view center and the color scale.
 
 Options:
 
@@ -37,6 +38,7 @@ Options:
 | `--view LAT,LON,KM` | Start the camera above a point at the given altitude in km |
 | `--ships N` | Number of test ships (default 40) |
 | `--select ID` | Preselect a ship by id |
+| `--wind-particles N` | Number of wind particles (default 8000, up to 30000 in the UI) |
 | `--time-speed X` | Initial simulation speed (simulated seconds per real second) |
 | `RUST_LOG=debug` | More logging |
 
@@ -44,7 +46,9 @@ Default backend order on Windows is DX12, then OpenGL. Vulkan is opt-in (`WGPU_B
 because the Intel UHD Vulkan driver on the dev machine crashes during device creation.
 
 Measured on Intel UHD Graphics (integrated), 1600×1000, about 60 FPS (vsync) on both DX12 and GL
-with 40 ships, and also with 20,000 ships at ×1000 time speed.
+with the defaults (40 ships, 8000 wind particles). DX12 holds 60 FPS up to 30,000 particles.
+GL drops to about 57 FPS at 15–20k particles and 42 FPS at 30k. 20,000 ships plus 15,000 particles
+run at about 48 FPS.
 
 ## Code layout
 
@@ -73,6 +77,16 @@ with 40 ships, and also with 20,000 ships at ×1000 time speed.
     crosses land in the Natural Earth mask.
   - `test_ships.rs`: `TestShips`, fictional ships on 29 real lanes. They sail, wait 12 h in port
     and sail back.
+- `src/layers/wind/`:
+  - `mod.rs`: `WindField`, a 1°×1° u/v grid in the same shape as GFS / Open-Meteo data, with
+    bilinear sampling. Also the `WindSource` trait, which a real data source will implement.
+  - `synthetic.rs`: `SyntheticWind` with trade winds, westerlies, polar easterlies, drifting
+    meanders and six cyclones (counter-clockwise in the north, clockwise in the south), and
+    weaker wind over land. The grid is recomputed every 15 simulated minutes.
+  - `particles.rs`: flow particles with trails, simulated on the CPU (WebGL2 has no compute
+    shaders). Particles live in a cap that covers the current view, so density and on-screen
+    speed don't depend on zoom.
+- `src/render/wind.rs` / `wind.wgsl`: all particle trail segments in one instanced draw, colored by speed.
 - `src/sim.rs`: simulation clock and UTC formatting.
 - `src/ui.rs`: egui panels.
 
@@ -88,5 +102,6 @@ Dependencies: wgpu 30, winit 0.30.13, egui/egui-wgpu/egui-winit 0.37. These vers
 | Land polygons `assets/ne_110m_land.geojson` | [Natural Earth](https://www.naturalearthdata.com/) 1:110m | Public domain |
 | Port and sea-lane coordinates | Approximate positions entered by hand | — |
 | Ships | Generated (fictional names, simulated movement) | — |
+| Wind | Synthetic, generated at runtime (real data: planned) | — |
 
 The data is embedded into the binary. No network access is needed at runtime.

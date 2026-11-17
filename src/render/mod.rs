@@ -4,6 +4,7 @@
 pub mod capture;
 pub mod globe;
 pub mod ships;
+pub mod wind;
 
 use anyhow::{Context, Result};
 use std::sync::Arc;
