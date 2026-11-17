@@ -1,11 +1,16 @@
-//! egui control panel.
+//! egui panels: view controls, ships layer, selected ship.
 
 use crate::camera::OrbitCamera;
+use crate::layers::ships::{Ship, ShipKind};
+use crate::sim::{format_duration_hours, format_utc, SimClock};
 
 pub struct UiState {
     pub show_grid: bool,
     pub grid_spacing_deg: f32,
     pub day_night: bool,
+    pub show_ships: bool,
+    pub show_all_routes: bool,
+    pub follow_selected: bool,
     pub fps: f32,
     pub frame_ms: f32,
     pub backend: String,
@@ -17,6 +22,9 @@ impl UiState {
             show_grid: true,
             grid_spacing_deg: 15.0,
             day_night: true,
+            show_ships: true,
+            show_all_routes: true,
+            follow_selected: false,
             fps: 0.0,
             frame_ms: 0.0,
             backend,
@@ -24,7 +32,24 @@ impl UiState {
     }
 }
 
-pub fn draw(ctx: &egui::Context, state: &mut UiState, camera: &OrbitCamera) {
+pub struct ShipsUi<'a> {
+    pub ships: &'a [Ship],
+    pub source_name: &'a str,
+    pub clock: &'a mut SimClock,
+    /// Selected ship id.
+    pub selected: &'a mut Option<u32>,
+}
+
+const TIME_SPEEDS: &[(f64, &str)] = &[
+    (0.0, "Pause"),
+    (1.0, "×1"),
+    (10.0, "×10"),
+    (100.0, "×100"),
+    (1000.0, "×1000"),
+    (10000.0, "×10k"),
+];
+
+pub fn draw(ctx: &egui::Context, state: &mut UiState, camera: &OrbitCamera, ships: ShipsUi) {
     egui::Window::new("earth-viz")
         .default_pos([12.0, 12.0])
         .resizable(false)
@@ -41,7 +66,7 @@ pub fn draw(ctx: &egui::Context, state: &mut UiState, camera: &OrbitCamera) {
                     .step_by(5.0)
                     .text("step, °"),
             );
-            ui.checkbox(&mut state.day_night, "Day / night (current UTC)");
+            ui.checkbox(&mut state.day_night, "Day / night (simulated UTC)");
             ui.separator();
             ui.label(format!(
                 "Center: {:.2}°, {:.2}°",
@@ -58,9 +83,89 @@ pub fn draw(ctx: &egui::Context, state: &mut UiState, camera: &OrbitCamera) {
             } else if t >= 1.0 {
                 "flat map (Web Mercator)"
             } else {
-                "globe → map"
+                "globe -> map"
             };
             ui.label(format!("View: {mode} (t = {t:.2})"));
-            ui.small("LMB drag: rotate / pan · wheel: zoom to cursor");
+            ui.small("LMB drag: rotate / pan · wheel: zoom to cursor · click: select ship");
+
+            ui.separator();
+            ui.heading("Ships");
+            ui.label(format!("{} ships · source: {}", ships.ships.len(), ships.source_name));
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut state.show_ships, "Show");
+                ui.add_enabled(
+                    state.show_ships,
+                    egui::Checkbox::new(&mut state.show_all_routes, "All routes"),
+                );
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Time:");
+                for &(speed, label) in TIME_SPEEDS {
+                    ui.selectable_value(&mut ships.clock.speed, speed, label);
+                }
+            });
+            ui.label(format_utc(ships.clock.unix));
+            ui.horizontal_wrapped(|ui| {
+                for kind in ShipKind::ALL {
+                    let [r, g, b] = kind.color();
+                    ui.colored_label(egui::Color32::from_rgb(r, g, b), kind.label());
+                }
+            });
         });
+
+    let Some(id) = *ships.selected else { return };
+    let Some(ship) = ships.ships.iter().find(|s| s.id == id) else {
+        *ships.selected = None;
+        return;
+    };
+    let mut open = true;
+    egui::Window::new("Ship")
+        .anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0])
+        .resizable(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.heading(&ship.name);
+            ui.label(ship.kind.label());
+            ui.separator();
+            egui::Grid::new("ship info").num_columns(2).show(ui, |ui| {
+                ui.label("Route");
+                ui.label(format!("{} -> {}", ship.from, ship.to));
+                ui.end_row();
+                ui.label("Position");
+                ui.label(format!("{:.3}°, {:.3}°", ship.position.lat, ship.position.lon));
+                ui.end_row();
+                ui.label("Speed");
+                ui.label(format!("{:.1} kn", ship.speed_kn));
+                ui.end_row();
+                ui.label("Course");
+                ui.label(format!("{:.0}°", ship.heading_deg));
+                ui.end_row();
+                ui.label("Sailed");
+                ui.label(format!(
+                    "{:.0} / {:.0} nm ({:.0}%)",
+                    ship.sailed_nm(),
+                    ship.route_length_nm(),
+                    ship.progress * 100.0
+                ));
+                ui.end_row();
+                ui.label("ETA");
+                match ship.eta_hours() {
+                    Some(h) => ui.label(format!(
+                        "{} (in {})",
+                        format_utc(ships.clock.unix + h as f64 * 3600.0),
+                        format_duration_hours(h)
+                    )),
+                    None => ui.label(format!(
+                        "in port, departs in {}",
+                        format_duration_hours(ship.dwell_hours)
+                    )),
+                };
+                ui.end_row();
+            });
+            ui.checkbox(&mut state.follow_selected, "Follow with camera");
+        });
+    if !open {
+        *ships.selected = None;
+        state.follow_selected = false;
+    }
 }

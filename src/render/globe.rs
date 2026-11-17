@@ -52,7 +52,7 @@ impl GlobeRenderer {
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("globe"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("globe.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("projection.wgsl"), include_str!("globe.wgsl")).into()),
         });
 
         // --- Mesh: vertices are (longitude relative to the camera center, latitude) in radians,

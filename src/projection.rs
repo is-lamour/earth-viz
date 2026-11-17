@@ -55,6 +55,17 @@ pub fn project(p: LatLon, center: LatLon, t: f32) -> Vec3 {
     sphere_local(p, center).lerp(map_local(p, center), t)
 }
 
+/// 1 when the surface point faces the camera, fading to 0 at the globe's horizon
+/// (mirror of `surface_visibility` in projection.wgsl).
+pub fn visibility(p: LatLon, center: LatLon, t: f32, altitude: f32) -> f32 {
+    let s = sphere_local(p, center);
+    let pos = s.lerp(map_local(p, center), t);
+    let n = (s + Vec3::Z).lerp(Vec3::Z, t).normalize();
+    let v = (Vec3::new(0.0, 0.0, altitude) - pos).normalize();
+    let x = (n.dot(v) / 0.03).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

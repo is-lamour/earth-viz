@@ -3,6 +3,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod capture;
 pub mod globe;
+pub mod ships;
 
 use anyhow::{Context, Result};
 use std::sync::Arc;

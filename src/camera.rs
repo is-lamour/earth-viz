@@ -72,6 +72,12 @@ impl OrbitCamera {
         self.center.lon = wrap_lon(self.center.lon + dlon);
     }
 
+    /// Jump the center (e.g. to follow a ship); cancels inertia.
+    pub fn set_center(&mut self, c: LatLon) {
+        self.center = LatLon::new(c.lat.clamp(-MERCATOR_MAX_LAT, MERCATOR_MAX_LAT), c.lon);
+        self.velocity = (0.0, 0.0);
+    }
+
     pub fn begin_drag(&mut self) {
         self.dragging = true;
         self.velocity = (0.0, 0.0);

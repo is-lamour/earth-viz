@@ -1,4 +1,4 @@
-// Globe / flat map. One mesh, one shader: every vertex is computed both on the sphere and on
+// Globe / flat map (projection.wgsl is prepended). One mesh, one shader: every vertex is computed both on the sphere and on
 // the Web Mercator plane (in the local frame around the camera center, see projection.rs)
 // and blended with `morph.z` = t (0 = globe, 1 = map).
 //
@@ -28,18 +28,10 @@ struct VsOut {
     @location(2) lat_merc: vec2<f32>,
 };
 
-const PI: f32 = 3.14159265358979;
 // Linear-space colors (squares of the sRGB-ish values 22,58,102 / 86,128,70 / 225,232,238).
 const OCEAN_COLOR: vec3<f32> = vec3<f32>(0.0074, 0.0517, 0.1600);
 const LAND_COLOR: vec3<f32> = vec3<f32>(0.1137, 0.2520, 0.0754);
 const ICE_COLOR: vec3<f32> = vec3<f32>(0.7785, 0.8277, 0.8711);
-const MAX_LAT: f32 = 1.48442223; // 85.0511° in radians, Web Mercator limit
-
-fn mercator_y(lat: f32) -> f32 {
-    let l = clamp(lat, -MAX_LAT, MAX_LAT);
-    return log(tan(PI / 4.0 + l / 2.0));
-}
-
 @vertex
 fn vs_main(@location(0) rel_lonlat: vec2<f32>) -> VsOut {
     let rel = rel_lonlat.x;
@@ -48,17 +40,7 @@ fn vs_main(@location(0) rel_lonlat: vec2<f32>) -> VsOut {
     let latc = globals.morph.y;
     let t = globals.morph.z;
 
-    // Sphere, rotated so the center is at (0,0,1), then shifted to the origin.
-    let x = cos(lat) * sin(rel);
-    let y = sin(lat);
-    let z = cos(lat) * cos(rel);
-    let sphere = vec3<f32>(x, y * cos(latc) - z * sin(latc), y * sin(latc) + z * cos(latc) - 1.0);
-
-    // Web Mercator relative to the center, scaled by cos(latc) to match the sphere near it.
-    let k = cos(latc);
-    let map = vec3<f32>(rel * k, (mercator_y(lat) - mercator_y(latc)) * k, 0.0);
-
-    let pos = mix(sphere, map, t);
+    let pos = morph_local(rel, lat, latc, t); // see projection.wgsl
 
     let lon = rel + lonc; // may leave [-π, π]; the texture repeats horizontally
     var out: VsOut;

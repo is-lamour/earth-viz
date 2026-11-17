@@ -7,8 +7,10 @@ mod app;
 pub mod camera;
 pub mod data;
 pub mod geo;
+pub mod layers;
 pub mod projection;
 mod render;
+pub mod sim;
 mod ui;
 
 /// Entry point used by the native binary (and later by the wasm start function).

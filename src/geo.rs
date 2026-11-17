@@ -41,6 +41,43 @@ impl LatLon {
     }
 }
 
+/// Mean Earth radius in nautical miles.
+pub const EARTH_RADIUS_NM: f32 = 3440.065;
+
+impl LatLon {
+    /// Central angle to another point, radians (robust for tiny and antipodal distances).
+    pub fn angle_to(self, other: LatLon) -> f32 {
+        let (a, b) = (self.to_xyz(), other.to_xyz());
+        a.cross(b).length().atan2(a.dot(b))
+    }
+
+    /// Great-circle distance in nautical miles.
+    pub fn distance_nm(self, other: LatLon) -> f32 {
+        self.angle_to(other) * EARTH_RADIUS_NM
+    }
+
+    /// Point at fraction `f` along the great circle to `other` (spherical interpolation).
+    pub fn interpolate(self, other: LatLon, f: f32) -> LatLon {
+        let (a, b) = (self.to_xyz(), other.to_xyz());
+        let omega = self.angle_to(other);
+        if omega < 1e-6 {
+            return LatLon::from_xyz(a.lerp(b, f));
+        }
+        let s = omega.sin();
+        let p = a * (((1.0 - f) * omega).sin() / s) + b * ((f * omega).sin() / s);
+        LatLon::from_xyz(p)
+    }
+
+    /// Initial great-circle bearing towards `other`, degrees clockwise from north in [0, 360).
+    pub fn bearing_to(self, other: LatLon) -> f32 {
+        let (lat1, lat2) = (self.lat.to_radians(), other.lat.to_radians());
+        let dlon = (other.lon - self.lon).to_radians();
+        let y = dlon.sin() * lat2.cos();
+        let x = lat1.cos() * lat2.sin() - lat1.sin() * lat2.cos() * dlon.cos();
+        y.atan2(x).to_degrees().rem_euclid(360.0)
+    }
+}
+
 /// Web Mercator y for a latitude in degrees (clamped to the map limit).
 pub fn mercator_y(lat_deg: f32) -> f32 {
     let phi = lat_deg.clamp(-MERCATOR_MAX_LAT, MERCATOR_MAX_LAT).to_radians();
@@ -74,6 +111,17 @@ mod tests {
             let back = LatLon::from_xyz(ll.to_xyz());
             assert!((back.lat - lat).abs() < 1e-3 && (back.lon - lon).abs() < 1e-3);
         }
+    }
+
+    #[test]
+    fn great_circle_helpers() {
+        let a = LatLon::new(0.0, 0.0);
+        let b = LatLon::new(0.0, 90.0);
+        assert!((a.distance_nm(b) - EARTH_RADIUS_NM * std::f32::consts::FRAC_PI_2).abs() < 0.5);
+        let mid = a.interpolate(b, 0.5);
+        assert!(mid.lat.abs() < 1e-3 && (mid.lon - 45.0).abs() < 1e-3);
+        assert!((a.bearing_to(b) - 90.0).abs() < 1e-3);
+        assert!((a.bearing_to(LatLon::new(10.0, 0.0))).abs() < 1e-3);
     }
 
     #[test]
