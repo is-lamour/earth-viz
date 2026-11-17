@@ -4,7 +4,7 @@ A 3D globe in Rust (wgpu + winit + egui) that will smoothly unfold into a flat
 Web Mercator map when zoomed in, with data layers on top (ships, wind, waves, currents, climate).
 It targets native Windows now and the browser (WASM/WebGL2) later.
 
-Status: **stage 1 (globe)** is done. See `TASK.md` for the roadmap.
+Status: **stage 1 (globe)** and **stage 2 (globe → flat map)** are done. See `TASK.md` for the roadmap.
 
 ## Build and run
 
@@ -16,8 +16,10 @@ Requirements:
 cargo run --release
 ```
 
-Controls: drag with the left mouse button to rotate (with inertia), use the wheel to zoom.
-The egui panel toggles the graticule and the day/night terminator.
+Controls: drag with the left mouse button to rotate the globe or pan the map (with inertia).
+The wheel zooms toward the cursor. Below zoom 3 you see a globe. Between zoom 3 and 5 it
+flattens smoothly, and above zoom 5 it is a flat Web Mercator map (latitude limited to ±85°).
+The egui panel toggles the graticule and the day/night terminator and shows the current mode.
 
 Options:
 
@@ -27,6 +29,7 @@ Options:
 | `WGPU_BACKEND=vulkan\|dx12\|gl` | Choose the backend through the environment |
 | `--bench N` | Render N frames, log the average FPS and exit |
 | `--screenshot out.bmp` | Render 120 frames, save the last one as BMP and exit |
+| `--view LAT,LON,KM` | Start the camera above a point at the given altitude in km |
 | `RUST_LOG=debug` | More logging |
 
 Default backend order on Windows is DX12, then OpenGL. Vulkan is opt-in (`WGPU_BACKEND=vulkan`)
@@ -39,10 +42,14 @@ Measured on Intel UHD Graphics (integrated), 1600×1000: about 60 FPS (vsync) on
 - `src/lib.rs`: `run()` entry point. `src/main.rs` is a thin wrapper.
 - `src/app.rs`: window, event loop (`winit` 0.30 `ApplicationHandler`), frame orchestration.
 - `src/render/`: wgpu context (`mod.rs`), globe pipeline and shader (`globe.rs`, `globe.wgsl`).
-  The globe mesh stores `(lon, lat)` per vertex, so stage 2 can blend sphere and Mercator in the vertex shader.
-- `src/camera.rs`: orbit camera.
+  One mesh, one shader: each vertex is computed on the sphere and on the Mercator plane and blended by `t`.
+- `src/projection.rs`: globe ↔ map morph math (CPU mirror of the vertex shader).
+  Positions are in a local frame around the camera center, so the sphere and the map agree
+  near the center and the transition has no jumps.
+- `src/camera.rs`: camera above the center point. Drag/inertia, smoothed zoom anchored at the cursor.
 - `src/geo.rs`: lat/lon ↔ xyz ↔ Mercator, subsolar point.
-- `src/data/land.rs`: GeoJSON parsing and scanline rasterization of land into a 2048×1024 equirectangular texture.
+- `src/data/land.rs`: GeoJSON parsing and anti-aliased scanline rasterization into a 2048×1024 land-coverage mask.
+  The shader thresholds the filtered mask, so coastlines stay smooth when zoomed in.
 - `src/ui.rs`: egui panel.
 
 Dependencies: wgpu 30, winit 0.30.13, egui/egui-wgpu/egui-winit 0.37. These versions are mutually compatible.

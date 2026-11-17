@@ -1,4 +1,5 @@
-//! Globe renderer: lat/lon grid mesh + equirectangular land texture.
+//! Globe/map renderer: lat/lon grid mesh morphed between sphere and Web Mercator,
+//! textured with the equirectangular land texture.
 
 use crate::data::land::LandTexture;
 use bytemuck::{Pod, Zeroable};
@@ -16,6 +17,7 @@ struct Globals {
     view_proj: [[f32; 4]; 4],
     sun: [f32; 4],
     params: [f32; 4],
+    morph: [f32; 4],
 }
 
 pub struct GlobeFrame {
@@ -24,6 +26,10 @@ pub struct GlobeFrame {
     pub lighting: bool,
     pub grid: bool,
     pub grid_spacing_deg: f32,
+    /// Camera center (the origin of the local frame).
+    pub center: crate::geo::LatLon,
+    /// Globe → map blend, 0..1.
+    pub morph: f32,
 }
 
 pub struct GlobeRenderer {
@@ -49,7 +55,8 @@ impl GlobeRenderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("globe.wgsl").into()),
         });
 
-        // --- Mesh: vertices are (lon, lat) in radians; seam column duplicated.
+        // --- Mesh: vertices are (longitude relative to the camera center, latitude) in radians,
+        // so the seam (duplicated column) is always opposite the center.
         let mut vertices: Vec<[f32; 2]> =
             Vec::with_capacity(((LON_SEGMENTS + 1) * (LAT_SEGMENTS + 1)) as usize);
         for j in 0..=LAT_SEGMENTS {
@@ -87,7 +94,7 @@ impl GlobeRenderer {
         let texture = device.create_texture_with_data(
             queue,
             &wgpu::TextureDescriptor {
-                label: Some("land"),
+                label: Some("land coverage"),
                 size: wgpu::Extent3d {
                     width: land.width,
                     height: land.height,
@@ -96,7 +103,7 @@ impl GlobeRenderer {
                 mip_level_count: mips.len() as u32,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
+                format: wgpu::TextureFormat::R8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             },
@@ -243,6 +250,12 @@ impl GlobeRenderer {
                 if self.encode_gamma { 1.0 } else { 0.0 },
                 0.0,
             ],
+            morph: [
+                frame.center.lon.to_radians(),
+                frame.center.lat.to_radians(),
+                frame.morph,
+                0.0,
+            ],
         };
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&g));
     }
@@ -256,25 +269,23 @@ impl GlobeRenderer {
     }
 }
 
-/// Box-filter mip chain (level 0 first), RGBA8.
+/// Box-filter mip chain (level 0 first) of the single-channel coverage mask.
 fn build_mips(land: &LandTexture) -> Vec<Vec<u8>> {
-    let mut levels = vec![land.rgba.clone()];
+    let mut levels = vec![land.coverage.clone()];
     let (mut w, mut h) = (land.width as usize, land.height as usize);
     while w > 1 || h > 1 {
         let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
         let src = levels.last().unwrap();
-        let mut dst = vec![0u8; nw * nh * 4];
+        let mut dst = vec![0u8; nw * nh];
         for y in 0..nh {
             for x in 0..nw {
-                for c in 0..4 {
-                    let mut sum = 0u32;
-                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                        let sx = (x * 2 + dx).min(w - 1);
-                        let sy = (y * 2 + dy).min(h - 1);
-                        sum += src[(sy * w + sx) * 4 + c] as u32;
-                    }
-                    dst[(y * nw + x) * 4 + c] = ((sum + 2) / 4) as u8;
+                let mut sum = 0u32;
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let sx = (x * 2 + dx).min(w - 1);
+                    let sy = (y * 2 + dy).min(h - 1);
+                    sum += src[sy * w + sx] as u32;
                 }
+                dst[y * nw + x] = ((sum + 2) / 4) as u8;
             }
         }
         levels.push(dst);

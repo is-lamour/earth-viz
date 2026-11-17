@@ -8,6 +8,9 @@
 use glam::Vec3;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
+/// Mean Earth radius.
+pub const EARTH_RADIUS_KM: f32 = 6371.0;
+
 /// Max latitude shown on the Web Mercator map (degrees).
 pub const MERCATOR_MAX_LAT: f32 = 85.051_13;
 

@@ -30,6 +30,8 @@ pub struct Options {
     pub bench_frames: Option<u32>,
     /// Save the last benchmark frame as a BMP (`--screenshot file.bmp`, implies `--bench 120`).
     pub screenshot: Option<std::path::PathBuf>,
+    /// Initial camera: `--view lat,lon,altitude_km`.
+    pub view: Option<(f32, f32, f32)>,
 }
 
 impl Options {
@@ -43,6 +45,12 @@ impl Options {
                     "--gl" => o.force_gl = true,
                     "--bench" => o.bench_frames = args.next().and_then(|n| n.parse().ok()),
                     "--screenshot" => o.screenshot = args.next().map(Into::into),
+                    "--view" => {
+                        o.view = args.next().and_then(|v| {
+                            let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                            (n.len() == 3).then(|| (n[0], n[1], n[2]))
+                        })
+                    }
                     other => log::warn!("unknown argument: {other}"),
                 }
             }
@@ -160,7 +168,13 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 60.0,
                 };
-                s.camera.zoom(steps);
+                let anchor = s.cursor.map(|(x, y)| {
+                    (
+                        x as f32 - s.gpu.config.width as f32 / 2.0,
+                        y as f32 - s.gpu.config.height as f32 / 2.0,
+                    )
+                });
+                s.camera.zoom(steps, anchor);
             }
             WindowEvent::RedrawRequested => {
                 match s.frame(&self.opts) {
@@ -249,7 +263,10 @@ impl Running {
             egui_ctx,
             egui_state,
             egui_renderer,
-            camera: OrbitCamera::default(),
+            camera: match opts.view {
+                Some((lat, lon, km)) => OrbitCamera::looking_at(crate::geo::LatLon::new(lat, lon), km),
+                None => OrbitCamera::default(),
+            },
             ui: UiState::new(backend),
             cursor: None,
             last_move: now,
@@ -267,7 +284,7 @@ impl Running {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
-        self.camera.update(dt);
+        self.camera.update(dt, self.gpu.config.height as f32);
 
         self.fps_window_frames += 1;
         let win = now.duration_since(self.fps_window_start).as_secs_f32();
@@ -319,6 +336,8 @@ impl Running {
                 lighting: self.ui.day_night,
                 grid: self.ui.show_grid,
                 grid_spacing_deg: self.ui.grid_spacing_deg,
+                center: self.camera.center,
+                morph: self.camera.morph(),
             },
         );
 

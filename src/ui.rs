@@ -49,9 +49,18 @@ pub fn draw(ctx: &egui::Context, state: &mut UiState, camera: &OrbitCamera) {
             ));
             ui.label(format!(
                 "Altitude: {:.0} km · zoom {:.1}",
-                camera.altitude * 6371.0,
+                camera.altitude * crate::geo::EARTH_RADIUS_KM,
                 camera.zoom_level()
             ));
-            ui.small("LMB drag: rotate · wheel: zoom");
+            let t = camera.morph();
+            let mode = if t <= 0.0 {
+                "globe"
+            } else if t >= 1.0 {
+                "flat map (Web Mercator)"
+            } else {
+                "globe → map"
+            };
+            ui.label(format!("View: {mode} (t = {t:.2})"));
+            ui.small("LMB drag: rotate / pan · wheel: zoom to cursor");
         });
 }

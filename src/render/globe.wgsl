@@ -1,12 +1,18 @@
-// Globe: a lat/lon grid mesh. The vertex carries (lon, lat) in radians so that the
-// position can later be blended between sphere and Web Mercator plane (stage 2).
+// Globe / flat map. One mesh, one shader: every vertex is computed both on the sphere and on
+// the Web Mercator plane (in the local frame around the camera center, see projection.rs)
+// and blended with `morph.z` = t (0 = globe, 1 = map).
+//
+// The mesh stores (longitude RELATIVE to the center, latitude) in radians, so the mesh seam
+// is always on the far side (on the map: at the left/right edges, ±180° from the center).
 
 struct Globals {
     view_proj: mat4x4<f32>,
-    // xyz = direction to the sun (world space), w = 1 if day/night lighting is on.
+    // xyz = direction to the sun (geographic frame), w = 1 if day/night lighting is on.
     sun: vec4<f32>,
     // x = grid on (0/1), y = grid spacing in degrees, z = encode gamma (0/1), w reserved.
     params: vec4<f32>,
+    // x = center lon, y = center lat (radians), z = morph t, w reserved.
+    morph: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -15,27 +21,53 @@ struct Globals {
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
-    @location(0) normal: vec3<f32>,
+    @location(0) geo_normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
+    // x = latitude (radians), y = Mercator y. Both are interpolated so the fragment shader can
+    // recover the exact latitude on the flat map (Mercator y is not linear in latitude).
+    @location(2) lat_merc: vec2<f32>,
 };
 
 const PI: f32 = 3.14159265358979;
+// Linear-space colors (squares of the sRGB-ish values 22,58,102 / 86,128,70 / 225,232,238).
+const OCEAN_COLOR: vec3<f32> = vec3<f32>(0.0074, 0.0517, 0.1600);
+const LAND_COLOR: vec3<f32> = vec3<f32>(0.1137, 0.2520, 0.0754);
+const ICE_COLOR: vec3<f32> = vec3<f32>(0.7785, 0.8277, 0.8711);
+const MAX_LAT: f32 = 1.48442223; // 85.0511° in radians, Web Mercator limit
 
-@vertex
-fn vs_main(@location(0) lonlat: vec2<f32>) -> VsOut {
-    let lon = lonlat.x;
-    let lat = lonlat.y;
-    // Same convention as geo.rs: +Y north, lon 0 at +Z, east towards +X.
-    let p = vec3<f32>(cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon));
-    var out: VsOut;
-    out.clip = globals.view_proj * vec4<f32>(p, 1.0);
-    out.normal = p;
-    out.uv = vec2<f32>(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
-    return out;
+fn mercator_y(lat: f32) -> f32 {
+    let l = clamp(lat, -MAX_LAT, MAX_LAT);
+    return log(tan(PI / 4.0 + l / 2.0));
 }
 
-fn to_linear(c: vec3<f32>) -> vec3<f32> {
-    return c * c; // cheap gamma 2.0 approximation
+@vertex
+fn vs_main(@location(0) rel_lonlat: vec2<f32>) -> VsOut {
+    let rel = rel_lonlat.x;
+    let lat = rel_lonlat.y;
+    let lonc = globals.morph.x;
+    let latc = globals.morph.y;
+    let t = globals.morph.z;
+
+    // Sphere, rotated so the center is at (0,0,1), then shifted to the origin.
+    let x = cos(lat) * sin(rel);
+    let y = sin(lat);
+    let z = cos(lat) * cos(rel);
+    let sphere = vec3<f32>(x, y * cos(latc) - z * sin(latc), y * sin(latc) + z * cos(latc) - 1.0);
+
+    // Web Mercator relative to the center, scaled by cos(latc) to match the sphere near it.
+    let k = cos(latc);
+    let map = vec3<f32>(rel * k, (mercator_y(lat) - mercator_y(latc)) * k, 0.0);
+
+    let pos = mix(sphere, map, t);
+
+    let lon = rel + lonc; // may leave [-π, π]; the texture repeats horizontally
+    var out: VsOut;
+    out.clip = globals.view_proj * vec4<f32>(pos, 1.0);
+    // Geographic normal (same convention as geo.rs) for day/night lighting.
+    out.geo_normal = vec3<f32>(cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon));
+    out.uv = vec2<f32>(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
+    out.lat_merc = vec2<f32>(lat, mercator_y(lat));
+    return out;
 }
 
 fn to_gamma(c: vec3<f32>) -> vec3<f32> {
@@ -44,23 +76,38 @@ fn to_gamma(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    var color = to_linear(textureSample(land_tex, land_sampler, in.uv).rgb);
+    // On the map, take latitude from the interpolated Mercator y (exact), on the globe from
+    // the interpolated latitude; blend in between like the geometry does.
+    let lat_map = 2.0 * atan(exp(in.lat_merc.y)) - PI / 2.0;
+    let lat = mix(in.lat_merc.x, lat_map, globals.morph.z);
+    let uv = vec2<f32>(in.uv.x, 0.5 - lat / PI);
+    // Land coverage (bilinear) thresholded at 0.5 with a ~1px soft edge: smooth coastlines
+    // at any magnification instead of blocky texels.
+    let cov = textureSample(land_tex, land_sampler, uv).r;
+    let aa = max(fwidth(cov), 1e-4);
+    let land = smoothstep(0.5 - aa, 0.5 + aa, cov);
+    // Ice: Antarctica and the high Arctic.
+    let lat_deg = degrees(lat);
+    let ice = max(smoothstep(-58.0, -64.0, lat_deg), smoothstep(73.0, 78.0, lat_deg));
+    let land_color = mix(LAND_COLOR, ICE_COLOR, ice);
+    var color = mix(OCEAN_COLOR, land_color, land);
 
     // Day / night terminator.
-    let n = normalize(in.normal);
+    let n = normalize(in.geo_normal);
     let ndl = dot(n, globals.sun.xyz);
     let day = smoothstep(-0.12, 0.12, ndl);
     let lit = mix(0.18, 1.0, day) * (0.85 + 0.15 * max(ndl, 0.0));
     color = color * mix(1.0, lit, globals.sun.w);
 
     // Graticule, anti-aliased with screen-space derivatives (computed unconditionally:
-    // derivatives must be in uniform control flow).
-    let deg = vec2<f32>((in.uv.x - 0.5) * 360.0, (0.5 - in.uv.y) * 180.0);
+    // derivatives must be in uniform control flow). 360 is a multiple of every allowed
+    // spacing, so longitudes outside [-180, 180] still land on the right lines.
+    let deg = vec2<f32>((uv.x - 0.5) * 360.0, lat_deg);
     let spacing = globals.params.y;
     let cell = abs(fract(deg / spacing + 0.5) - 0.5) * spacing; // distance to nearest line, deg
     let width = fwidth(deg);
     let lines = 1.0 - smoothstep(vec2<f32>(0.0), width * 1.2, cell);
-    // Meridians converge at the poles: fade them out there.
+    // Meridians converge at the poles on the globe: fade them out there.
     let lon_line = lines.x * smoothstep(88.0, 75.0, abs(deg.y));
     let grid = max(lon_line, lines.y) * globals.params.x;
     color = mix(color, vec3<f32>(0.85, 0.9, 1.0), grid * 0.45);
