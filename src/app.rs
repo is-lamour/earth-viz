@@ -1,0 +1,436 @@
+//! Window, event loop handler and per-frame orchestration.
+
+use crate::camera::OrbitCamera;
+use crate::data::land;
+use crate::geo;
+use crate::render::{globe::GlobeFrame, globe::GlobeRenderer, Gpu};
+use crate::ui::{self, UiState};
+use anyhow::Result;
+use std::sync::Arc;
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
+use winit::application::ApplicationHandler;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::ActiveEventLoop;
+use winit::window::{Window, WindowId};
+
+const LAND_TEX_SIZE: (u32, u32) = (2048, 1024);
+const SPACE_COLOR: wgpu::Color = wgpu::Color {
+    r: 0.008,
+    g: 0.01,
+    b: 0.02,
+    a: 1.0,
+};
+
+/// Command-line options (native only; on the web these will come from the URL).
+#[derive(Default)]
+pub struct Options {
+    /// Force the OpenGL backend (`--gl`). `WGPU_BACKEND` env var also works.
+    pub force_gl: bool,
+    /// Render N frames, print the average FPS and exit (`--bench N`).
+    pub bench_frames: Option<u32>,
+    /// Save the last benchmark frame as a BMP (`--screenshot file.bmp`, implies `--bench 120`).
+    pub screenshot: Option<std::path::PathBuf>,
+}
+
+impl Options {
+    pub fn from_args() -> Self {
+        let mut o = Options::default();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut args = std::env::args().skip(1);
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--gl" => o.force_gl = true,
+                    "--bench" => o.bench_frames = args.next().and_then(|n| n.parse().ok()),
+                    "--screenshot" => o.screenshot = args.next().map(Into::into),
+                    other => log::warn!("unknown argument: {other}"),
+                }
+            }
+            if o.screenshot.is_some() && o.bench_frames.is_none() {
+                o.bench_frames = Some(120);
+            }
+        }
+        o
+    }
+}
+
+pub struct App {
+    opts: Options,
+    state: Option<Running>,
+    pub fatal_error: Option<anyhow::Error>,
+}
+
+impl App {
+    pub fn new(opts: Options) -> Self {
+        Self {
+            opts,
+            state: None,
+            fatal_error: None,
+        }
+    }
+}
+
+struct Running {
+    window: Arc<Window>,
+    gpu: Gpu,
+    globe: GlobeRenderer,
+    egui_ctx: egui::Context,
+    egui_state: egui_winit::State,
+    egui_renderer: egui_wgpu::Renderer,
+    camera: OrbitCamera,
+    ui: UiState,
+    // Input
+    cursor: Option<(f64, f64)>,
+    last_move: Instant,
+    // Timing
+    last_frame: Instant,
+    fps_window_start: Instant,
+    fps_window_frames: u32,
+    frames: u32,
+    bench_start: Option<Instant>,
+    can_capture: bool,
+}
+
+/// Default backend order. On Windows, DX12 first: some Intel Vulkan drivers crash in
+/// device creation. Vulkan stays available via `WGPU_BACKEND=vulkan`. GL is the fallback.
+fn default_backends() -> wgpu::Backends {
+    if cfg!(windows) {
+        wgpu::Backends::DX12 | wgpu::Backends::GL
+    } else {
+        wgpu::Backends::PRIMARY | wgpu::Backends::GL
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.state.is_some() {
+            return;
+        }
+        match Running::new(event_loop, &self.opts) {
+            Ok(s) => self.state = Some(s),
+            Err(e) => {
+                self.fatal_error = Some(e);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let Some(s) = self.state.as_mut() else { return };
+
+        let egui_consumed = s.egui_state.on_window_event(&s.window, &event).consumed;
+
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => s.gpu.resize(size.width, size.height),
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => match state {
+                ElementState::Pressed if !egui_consumed && !s.egui_ctx.egui_wants_pointer_input() => {
+                    s.camera.begin_drag();
+                    s.last_move = Instant::now();
+                }
+                ElementState::Released => {
+                    // If the mouse rested before release, don't fling.
+                    s.camera.end_drag(s.last_move.elapsed().as_secs_f32());
+                }
+                _ => {}
+            },
+            WindowEvent::CursorMoved { position, .. } => {
+                let now = Instant::now();
+                if let Some((px, py)) = s.cursor {
+                    if s.camera.is_dragging() {
+                        let dt = now.duration_since(s.last_move).as_secs_f32();
+                        s.camera.drag(
+                            (position.x - px) as f32,
+                            (position.y - py) as f32,
+                            s.gpu.config.height as f32,
+                            dt,
+                        );
+                    }
+                }
+                s.cursor = Some((position.x, position.y));
+                s.last_move = now;
+            }
+            WindowEvent::CursorLeft { .. } => s.cursor = None,
+            WindowEvent::MouseWheel { delta, .. } if !egui_consumed => {
+                let steps = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 60.0,
+                };
+                s.camera.zoom(steps);
+            }
+            WindowEvent::RedrawRequested => {
+                match s.frame(&self.opts) {
+                    Ok(true) => event_loop.exit(),
+                    Ok(false) => {}
+                    Err(e) => {
+                        self.fatal_error = Some(e);
+                        event_loop.exit();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(s) = &self.state {
+            s.window.request_redraw();
+        }
+    }
+}
+
+impl Running {
+    fn new(event_loop: &ActiveEventLoop, opts: &Options) -> Result<Self> {
+        let attrs = Window::default_attributes()
+            .with_title("earth-viz")
+            .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 800.0));
+        let window = Arc::new(event_loop.create_window(attrs)?);
+
+        let backends = if opts.force_gl {
+            wgpu::Backends::GL
+        } else {
+            wgpu::Backends::from_env().unwrap_or_else(default_backends)
+        };
+        let mut gpu = pollster::block_on(Gpu::new(
+            window.clone(),
+            event_loop.owned_display_handle(),
+            backends,
+        ))?;
+        let can_capture = gpu.surface_usages.contains(wgpu::TextureUsages::COPY_SRC);
+        if opts.screenshot.is_some() {
+            if can_capture {
+                gpu.config.usage |= wgpu::TextureUsages::COPY_SRC;
+                gpu.reconfigure();
+            } else {
+                log::warn!("this backend can't read back the surface; --screenshot is ignored");
+            }
+        }
+
+        let t0 = Instant::now();
+        let polys = land::land_polygons()?;
+        let land_tex = land::rasterize(&polys, LAND_TEX_SIZE.0, LAND_TEX_SIZE.1);
+        log::info!(
+            "land texture {}x{} rasterized in {:.0} ms",
+            land_tex.width,
+            land_tex.height,
+            t0.elapsed().as_secs_f64() * 1000.0
+        );
+        let globe = GlobeRenderer::new(
+            &gpu.device,
+            &gpu.queue,
+            gpu.config.format,
+            crate::render::DEPTH_FORMAT,
+            &land_tex,
+        );
+
+        let egui_ctx = egui::Context::default();
+        let egui_state = egui_winit::State::new(
+            egui_ctx.clone(),
+            egui::ViewportId::ROOT,
+            &window,
+            Some(window.scale_factor() as f32),
+            window.theme(),
+            Some(gpu.device.limits().max_texture_dimension_2d as usize),
+        );
+        let egui_renderer =
+            egui_wgpu::Renderer::new(&gpu.device, gpu.config.format, Default::default());
+
+        let info = &gpu.adapter_info;
+        let backend = format!("{:?} · {}", info.backend, info.name);
+        let now = Instant::now();
+        Ok(Self {
+            window,
+            gpu,
+            globe,
+            egui_ctx,
+            egui_state,
+            egui_renderer,
+            camera: OrbitCamera::default(),
+            ui: UiState::new(backend),
+            cursor: None,
+            last_move: now,
+            last_frame: now,
+            fps_window_start: now,
+            fps_window_frames: 0,
+            frames: 0,
+            bench_start: None,
+            can_capture,
+        })
+    }
+
+    /// Render one frame. Returns Ok(true) when the app should exit (benchmark finished).
+    fn frame(&mut self, opts: &Options) -> Result<bool> {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
+        self.last_frame = now;
+        self.camera.update(dt);
+
+        self.fps_window_frames += 1;
+        let win = now.duration_since(self.fps_window_start).as_secs_f32();
+        if win >= 0.5 {
+            self.ui.fps = self.fps_window_frames as f32 / win;
+            self.ui.frame_ms = 1000.0 * win / self.fps_window_frames as f32;
+            self.fps_window_start = now;
+            self.fps_window_frames = 0;
+        }
+
+        // --- UI
+        let raw = self.egui_state.take_egui_input(&self.window);
+        let (ui_state, camera) = (&mut self.ui, &self.camera);
+        let full = self.egui_ctx.run_pass(raw, |ctx| ui::draw(ctx, ui_state, camera));
+        self.egui_state
+            .handle_platform_output(&self.window, full.platform_output);
+        let prims = self.egui_ctx.tessellate(full.shapes, full.pixels_per_point);
+
+        // --- Acquire frame
+        let frame = match self.gpu.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f) => f,
+            wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
+                self.gpu.reconfigure();
+                f
+            }
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.gpu.reconfigure();
+                return Ok(false);
+            }
+            other => {
+                log::debug!("skipping frame: {other:?}");
+                return Ok(false);
+            }
+        };
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        // --- Globe
+        let unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        self.globe.prepare(
+            &self.gpu.queue,
+            &GlobeFrame {
+                view_proj: self.camera.view_proj(self.gpu.aspect()),
+                sun_dir: geo::subsolar_point(unix).to_xyz(),
+                lighting: self.ui.day_night,
+                grid: self.ui.show_grid,
+                grid_spacing_deg: self.ui.grid_spacing_deg,
+            },
+        );
+
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [self.gpu.config.width, self.gpu.config.height],
+            pixels_per_point: full.pixels_per_point,
+        };
+        for (id, deltas) in &full.textures_delta.set {
+            for delta in deltas {
+                self.egui_renderer
+                    .update_texture(&self.gpu.device, &self.gpu.queue, *id, delta);
+            }
+        }
+
+        let mut encoder = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        let egui_cmds = self.egui_renderer.update_buffers(
+            &self.gpu.device,
+            &self.gpu.queue,
+            &mut encoder,
+            &prims,
+            &screen,
+        );
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("globe"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(SPACE_COLOR),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.gpu.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.globe.draw(&mut pass);
+        }
+        {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("egui"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.egui_renderer
+                .render(&mut pass.forget_lifetime(), &prims, &screen);
+        }
+
+        // --- Benchmark / screenshot bookkeeping
+        self.frames += 1;
+        let bench_done = opts.bench_frames.is_some_and(|n| self.frames >= n);
+        if self.frames == 10 {
+            self.bench_start = Some(now); // skip warm-up frames
+        }
+        let capture = if bench_done && opts.screenshot.is_some() && self.can_capture {
+            Some(crate::render::capture::copy_to_buffer(
+                &self.gpu.device,
+                &mut encoder,
+                &frame.texture,
+            ))
+        } else {
+            None
+        };
+
+        self.gpu
+            .queue
+            .submit(egui_cmds.into_iter().chain([encoder.finish()]));
+        self.window.pre_present_notify();
+        self.gpu.queue.present(frame);
+        for id in &full.textures_delta.free {
+            self.egui_renderer.free_texture(id);
+        }
+
+        if bench_done {
+            if let Some(start) = self.bench_start {
+                let n = self.frames - 10;
+                let secs = start.elapsed().as_secs_f64();
+                log::info!(
+                    "bench: {n} frames in {secs:.2} s = {:.1} FPS ({})",
+                    n as f64 / secs,
+                    self.ui.backend
+                );
+            }
+            if let (Some(c), Some(path)) = (capture, &opts.screenshot) {
+                c.save_bmp(&self.gpu.device, self.gpu.config.format, path)?;
+                log::info!("screenshot saved to {}", path.display());
+            }
+        }
+        Ok(bench_done)
+    }
+}
