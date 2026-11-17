@@ -8,6 +8,9 @@ Status: stages 1–6 are done: **globe**, **globe → flat map**, **test ships a
 **wind particles** (real NOAA GFS wind, or a synthetic field offline), **waves and currents**
 (NOAA data), **climate** (NASA GISTEMP temperature anomalies by year). See `TASK.md` for the roadmap.
 
+Detailed documentation (in Russian) is in [`docs/`](docs/README.md): product overview,
+user guide, data sources, architecture and development notes.
+
 ## Build and run
 
 Requirements:
