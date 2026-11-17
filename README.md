@@ -4,8 +4,9 @@ A 3D globe in Rust (wgpu + winit + egui) that will smoothly unfold into a flat
 Web Mercator map when zoomed in, with data layers on top (ships, wind, waves, currents, climate).
 It targets native Windows now and the browser (WASM/WebGL2) later.
 
-Status: stages 1–4 are done: **globe**, **globe → flat map**, **test ships and routes**,
-**wind particles** (real NOAA GFS wind, or a synthetic field offline). See `TASK.md` for the roadmap.
+Status: stages 1–5 are done: **globe**, **globe → flat map**, **test ships and routes**,
+**wind particles** (real NOAA GFS wind, or a synthetic field offline), **waves and currents**
+(NOAA data). See `TASK.md` for the roadmap.
 
 ## Build and run
 
@@ -26,6 +27,8 @@ Controls:
 - The main panel toggles the graticule, day/night, wind particles, ships and routes, and sets
   the simulation speed (pause, ×1 … ×10k). Day/night and the wind field follow the simulated clock.
   The Wind section shows wind speed and direction at the view center and the color scale.
+- The Ocean section turns on the wave height overlay and current particles, and shows waves
+  (height, direction, period) and current at the view center. Both are off by default.
 
 Options:
 
@@ -38,6 +41,8 @@ Options:
 | `--view LAT,LON,KM` | Start the camera above a point at the given altitude in km |
 | `--ships N` | Number of test ships (default 40) |
 | `--select ID` | Preselect a ship by id |
+| `--offline` | No network access: synthetic wind, no waves or currents |
+| `--waves`, `--currents`, `--no-wind` | Layers on/off at start |
 | `--synthetic-wind` | Start with the synthetic wind (no network access) |
 | `--wind-particles N` | Number of wind particles (default 8000, up to 30000 in the UI) |
 | `--time-speed X` | Initial simulation speed (simulated seconds per real second) |
@@ -49,7 +54,8 @@ because the Intel UHD Vulkan driver on the dev machine crashes during device cre
 Measured on Intel UHD Graphics (integrated), 1600×1000, about 60 FPS (vsync) on both DX12 and GL
 with the defaults (40 ships, 8000 wind particles). DX12 holds 60 FPS up to 30,000 particles.
 GL drops to about 57 FPS at 15–20k particles and 42 FPS at 30k. 20,000 ships plus 15,000 particles
-run at about 48 FPS.
+run at about 48 FPS. All layers together (wind, waves, currents, 40 ships) run at 60 FPS on DX12
+and about 58 FPS on GL.
 
 ## Code layout
 
@@ -91,6 +97,18 @@ run at about 48 FPS.
     shaders). Particles live in a cap that covers the current view, so density and on-screen
     speed don't depend on zoom.
 - `src/render/wind.rs` / `wind.wgsl`: all particle trail segments in one instanced draw, colored by speed.
+- `src/data/fetch.rs`: shared HTTP GET (gzip, timeout, size limit), cache directory, and
+  `Fetcher`, a background job that refreshes periodically and retries after errors.
+- `src/data/waves.rs`: NOAA GFS-Wave (WAVEWATCH III) 0.25° analysis: significant wave height,
+  peak direction and period. GRIB2 with JPEG2000 packing, decoded in pure Rust (`hayro`), binned
+  to 0.5°, ~1.8 MB per 6-hourly cycle.
+- `src/data/currents.rs`: geostrophic surface currents (ugos/vgos) from the NOAA CoastWatch
+  ERDDAP dataset `nesdisSSH1day`. The query uses stride 4 (~1°), and u and v are fetched in
+  parallel. The dataset lags real time by several weeks. The server is slow (~40 s on first
+  load), so data is cached for 12 h.
+- `src/data/grid.rs`: scalar lat/lon grid and binning of scattered points (circular mean for directions).
+- `src/layers/ocean.rs`: ocean layer state; waves go to the globe shader as an overlay texture
+  (height + ocean mask, so coastlines blend cleanly), and currents reuse the particle system.
 - `src/data/gfs.rs`: picks the GFS cycle (runs every 6 h, published ~4 h later, falls back to
   older cycles) and downloads only 10 m UGRD/VGRD at 1° through the NOMADS GRIB filter
   (~150 KB per cycle). It keeps the file in a disk cache and decodes GRIB2 with the `grib` crate
@@ -113,7 +131,10 @@ Dependencies: wgpu 30, winit 0.30.13, egui/egui-wgpu/egui-winit 0.37. These vers
 | Ships | Generated (fictional names, simulated movement) | — |
 | Wind (real) | [NOAA NCEP GFS](https://www.nco.ncep.noaa.gov/pmb/products/gfs/) 1° analysis, 10 m wind, via [NOMADS](https://nomads.ncep.noaa.gov/) | Public domain (US government work) |
 | Wind (offline) | Synthetic, generated at runtime | — |
+| Waves | [NOAA NCEP GFS-Wave (WAVEWATCH III)](https://polar.ncep.noaa.gov/waves/) 0.25° analysis via NOMADS | Public domain (US government work) |
+| Currents | [NOAA CoastWatch](https://coastwatch.noaa.gov/) ERDDAP `nesdisSSH1day`, geostrophic currents from satellite altimetry | Public domain (US government work) |
 
-Land and routes are embedded into the binary. The only network access is the GFS wind download
-(native build, HTTPS via `ureq`). Without network the app falls back to the synthetic wind.
+Land and routes are embedded into the binary. Network access is used only for wind, waves and
+currents (native build, HTTPS via `ureq`). Without network the app falls back to the synthetic
+wind and shows waves/currents as unavailable.
 Wind is the analysis for the latest cycle; the simulated clock does not change it.

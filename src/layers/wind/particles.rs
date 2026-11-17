@@ -12,8 +12,6 @@ use glam::Vec3;
 pub const TRAIL_LEN: usize = 8;
 /// A new trail point is recorded this often (seconds of real time).
 const TRAIL_STEP_SECS: f32 = 0.06;
-/// On-screen speed: pixels per second per m/s of wind.
-const PX_PER_SEC_PER_MS: f32 = 4.0;
 
 #[derive(Clone)]
 pub struct Particle {
@@ -49,6 +47,8 @@ pub struct ViewCap {
     pub deg_per_px: f32,
     /// Max |latitude| allowed (the Mercator limit on the flat map).
     pub max_lat: f32,
+    /// On-screen speed: pixels per second per m/s of flow (4 for wind, ~40 for currents).
+    pub px_per_sec_per_ms: f32,
 }
 
 impl Particles {
@@ -105,7 +105,7 @@ impl Particles {
         }
         self.items.truncate(count);
 
-        let step = PX_PER_SEC_PER_MS * cap.deg_per_px * dt;
+        let step = cap.px_per_sec_per_ms * cap.deg_per_px * dt;
         let cos_r = cap.radius.cos();
         let center = cap.center.to_xyz();
         for i in 0..self.items.len() {
@@ -119,6 +119,12 @@ impl Particles {
                 continue;
             }
             let (u, v) = field.sample(head);
+            if !(u.is_finite() && v.is_finite()) {
+                // No data here (e.g. land for ocean currents): try another spot.
+                let np = self.spawn(cap, false);
+                self.items[i] = np;
+                continue;
+            }
             p.speed = u.hypot(v);
             let lat = (head.lat + v * step).clamp(-89.9, 89.9);
             let lon_scale = 1.0 / head.lat.to_radians().cos().max(0.05);
@@ -168,6 +174,7 @@ mod tests {
             radius: 0.5,
             deg_per_px: 0.05,
             max_lat: 85.0,
+            px_per_sec_per_ms: 4.0,
         };
         let mut ps = Particles::new(500);
         ps.update(&field, &cap, 500, 0.0);

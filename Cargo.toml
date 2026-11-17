@@ -23,7 +23,7 @@ winit = "0.30.13"
 # (The browser build will fetch through web APIs instead.)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = "3.5"
-grib = { version = "0.21", default-features = false }
+grib = { version = "0.21", default-features = false, features = ["jpeg2000-unpack-with-hayro"] }
 
 # Optimize dependencies even in debug builds: wgpu/naga/egui are slow unoptimized.
 [profile.dev.package."*"]

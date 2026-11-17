@@ -18,6 +18,7 @@ struct Globals {
     sun: [f32; 4],
     params: [f32; 4],
     morph: [f32; 4],
+    overlay: [f32; 4],
 }
 
 pub struct GlobeFrame {
@@ -30,6 +31,8 @@ pub struct GlobeFrame {
     pub center: crate::geo::LatLon,
     /// Globe → map blend, 0..1.
     pub morph: f32,
+    /// Wave height overlay opacity (0 = off).
+    pub waves_opacity: f32,
 }
 
 pub struct GlobeRenderer {
@@ -40,7 +43,13 @@ pub struct GlobeRenderer {
     globals_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     encode_gamma: bool,
+    wave_tex: wgpu::Texture,
 }
+
+/// Wave overlay texture size (0.5° grid) and the height that maps to 1.0.
+const WAVE_W: u32 = 720;
+const WAVE_H: u32 = 361;
+const WAVE_MAX_M: f32 = 15.0;
 
 impl GlobeRenderer {
     pub fn new(
@@ -121,6 +130,28 @@ impl GlobeRenderer {
             ..Default::default()
         });
 
+        // Wave overlay: R = height / WAVE_MAX_M, G = valid (ocean) mask. Starts empty.
+        let wave_tex = device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("wave height"),
+                size: wgpu::Extent3d {
+                    width: WAVE_W,
+                    height: WAVE_H,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rg8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &vec![0u8; (WAVE_W * WAVE_H * 2) as usize],
+        );
+        let wave_view = wave_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
         let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globe globals"),
             size: std::mem::size_of::<Globals>() as u64,
@@ -157,6 +188,16 @@ impl GlobeRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -174,6 +215,10 @@ impl GlobeRenderer {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&wave_view),
                 },
             ],
         });
@@ -232,7 +277,35 @@ impl GlobeRenderer {
             globals_buffer,
             bind_group,
             encode_gamma: !color_format.is_srgb(),
+            wave_tex,
         }
+    }
+
+    /// Upload a wave-height grid (must be WAVE_W × WAVE_H; NaN = land).
+    pub fn set_waves(&self, queue: &wgpu::Queue, height: &crate::data::grid::ScalarGrid) {
+        if height.width != WAVE_W as usize || height.height != WAVE_H as usize {
+            log::warn!("wave grid has unexpected size {}x{}", height.width, height.height);
+            return;
+        }
+        let mut data = Vec::with_capacity(height.values.len() * 2);
+        for &h in &height.values {
+            if h.is_finite() {
+                data.push(((h / WAVE_MAX_M).clamp(0.0, 1.0) * 255.0).round() as u8);
+                data.push(255);
+            } else {
+                data.extend_from_slice(&[0, 0]);
+            }
+        }
+        queue.write_texture(
+            self.wave_tex.as_image_copy(),
+            &data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(WAVE_W * 2),
+                rows_per_image: Some(WAVE_H),
+            },
+            self.wave_tex.size(),
+        );
     }
 
     pub fn prepare(&self, queue: &wgpu::Queue, frame: &GlobeFrame) {
@@ -256,6 +329,7 @@ impl GlobeRenderer {
                 frame.morph,
                 0.0,
             ],
+            overlay: [frame.waves_opacity, WAVE_MAX_M, 0.0, 0.0],
         };
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&g));
     }

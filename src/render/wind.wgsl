@@ -1,4 +1,5 @@
-// Wind particle trails: instanced screen-space segments (projection.wgsl is prepended).
+// Flow particle trails (wind, ocean currents): instanced screen-space segments.
+// projection.wgsl is prepended.
 
 struct WindUniform {
     view_proj: mat4x4<f32>,
@@ -6,6 +7,8 @@ struct WindUniform {
     morph: vec4<f32>,
     // xy = viewport size in physical pixels, z = pixels per point, w = opacity.
     viewport: vec4<f32>,
+    // x = speed (m/s) per color stop, y = line width in points.
+    style: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> wind: WindUniform;
@@ -41,7 +44,7 @@ fn speed_color(s: f32) -> vec3<f32> {
         vec3<f32>(1.0, 0.55, 0.25),
         vec3<f32>(1.0, 0.35, 0.8),
     );
-    let x = clamp(s / 5.0, 0.0, 4.999); // one stop every 5 m/s, saturating at 25 m/s
+    let x = clamp(s / wind.style.x, 0.0, 4.999); // e.g. one stop every 5 m/s for wind
     let i = u32(floor(x));
     return mix(stops[i], stops[i + 1u], fract(x));
 }
@@ -65,7 +68,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, seg: SegIn) -> Out {
     let at_b = corner.x > 0.5;
     let base = select(ca, cb, at_b);
     let lonlat = select(seg.a, seg.b, at_b);
-    let width = 1.4 * wind.viewport.z;
+    let width = wind.style.y * wind.viewport.z;
     let off = normal * corner.y * width * 0.5;
 
     let rel = wrap_pi(lonlat.x - wind.morph.x);

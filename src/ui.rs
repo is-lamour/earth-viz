@@ -21,6 +21,10 @@ pub struct UiState {
     pub wind_choice: WindChoice,
     pub wind_particles: usize,
     pub wind_opacity: f32,
+    pub show_waves: bool,
+    pub waves_opacity: f32,
+    pub show_currents: bool,
+    pub current_particles: usize,
     pub fps: f32,
     pub frame_ms: f32,
     pub backend: String,
@@ -39,6 +43,10 @@ impl UiState {
             wind_choice: WindChoice::Gfs,
             wind_particles: 8000,
             wind_opacity: 0.8,
+            show_waves: false,
+            waves_opacity: 0.75,
+            show_currents: false,
+            current_particles: 6000,
             fps: 0.0,
             frame_ms: 0.0,
             backend,
@@ -52,9 +60,19 @@ pub struct ShipsUi<'a> {
     pub wind_source_name: &'a str,
     /// (u, v) m/s at the camera center.
     pub wind_at_center: (f32, f32),
+    pub ocean: OceanUi,
     pub clock: &'a mut SimClock,
     /// Selected ship id.
     pub selected: &'a mut Option<u32>,
+}
+
+pub struct OceanUi {
+    pub waves_status: String,
+    pub currents_status: String,
+    /// (height m, direction from °, period s) at the view center; NaN over land.
+    pub wave_at_center: Option<(f32, f32, f32)>,
+    /// (u, v) m/s at the view center; NaN over land.
+    pub current_at_center: Option<(f32, f32)>,
 }
 
 const TIME_SPEEDS: &[(f64, &str)] = &[
@@ -70,6 +88,7 @@ pub fn draw(ctx: &egui::Context, state: &mut UiState, camera: &OrbitCamera, ship
     egui::Window::new("earth-viz")
         .default_pos([12.0, 12.0])
         .resizable(false)
+        .vscroll(true)
         .show(ctx, |ui| {
             ui.label(format!(
                 "{:.0} FPS ({:.1} ms) · {}",
@@ -142,6 +161,64 @@ pub fn draw(ctx: &egui::Context, state: &mut UiState, camera: &OrbitCamera, ship
                     ui.colored_label(egui::Color32::from_rgb(r, g, b), label);
                 }
             });
+
+            ui.separator();
+            ui.heading("Ocean");
+            let o = &ships.ocean;
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut state.show_waves, "Wave height");
+                ui.add_enabled(
+                    state.show_waves,
+                    egui::Slider::new(&mut state.waves_opacity, 0.1..=1.0).text("opacity"),
+                );
+            });
+            ui.small(&o.waves_status);
+            if state.show_waves {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (label, [r, g, b]) in [
+                        ("0", [26, 51, 115]),
+                        ("1", [0, 102, 166]),
+                        ("2", [0, 158, 153]),
+                        ("3", [89, 199, 64]),
+                        ("4.5", [242, 217, 38]),
+                        ("6", [255, 128, 26]),
+                        ("8", [224, 38, 31]),
+                        ("11+ m", [191, 38, 166]),
+                    ] {
+                        ui.colored_label(egui::Color32::from_rgb(r, g, b), label);
+                    }
+                });
+            }
+            match o.wave_at_center {
+                Some((h, d, p)) if h.is_finite() => {
+                    ui.label(format!("Waves at center: {h:.1} m from {d:.0}°, period {p:.0} s"));
+                }
+                Some(_) => {
+                    ui.label("Waves at center: — (land)");
+                }
+                None => {}
+            }
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut state.show_currents, "Currents");
+                ui.add_enabled(
+                    state.show_currents,
+                    egui::Slider::new(&mut state.current_particles, 1000..=20000)
+                        .logarithmic(true)
+                        .text("count"),
+                );
+            });
+            ui.small(&o.currents_status);
+            if let Some((u, v)) = o.current_at_center {
+                if u.is_finite() && v.is_finite() {
+                    let speed = u.hypot(v);
+                    let towards = u.atan2(v).to_degrees().rem_euclid(360.0);
+                    ui.label(format!(
+                        "Current at center: {speed:.2} m/s ({:.1} kn) towards {towards:.0}°",
+                        speed * 1.943_844
+                    ));
+                }
+            }
 
             ui.separator();
             ui.heading("Ships");

@@ -3,6 +3,7 @@
 use crate::camera::OrbitCamera;
 use crate::data::land;
 use crate::geo;
+use crate::layers::ocean::OceanLayer;
 use crate::layers::ships::{test_ships::TestShips, ShipSource};
 use crate::layers::wind::{particles, synthetic::SyntheticWind, WindSource};
 use crate::projection;
@@ -51,6 +52,14 @@ pub struct Options {
     pub wind_particles: Option<usize>,
     /// Start with the synthetic wind instead of NOAA GFS (`--synthetic-wind`, no network).
     pub synthetic_wind: bool,
+    /// No network access at all (`--offline`): synthetic wind, no waves/currents.
+    pub offline: bool,
+    /// Turn on the wave height overlay at start (`--waves`).
+    pub waves: bool,
+    /// Turn on current particles at start (`--currents`).
+    pub currents: bool,
+    /// Turn off wind particles at start (`--no-wind`).
+    pub no_wind: bool,
 }
 
 impl Options {
@@ -73,6 +82,13 @@ impl Options {
                     "--ships" => o.ships = args.next().and_then(|n| n.parse().ok()),
                     "--select" => o.select = args.next().and_then(|n| n.parse().ok()),
                     "--synthetic-wind" => o.synthetic_wind = true,
+                    "--waves" => o.waves = true,
+                    "--currents" => o.currents = true,
+                    "--no-wind" => o.no_wind = true,
+                    "--offline" => {
+                        o.offline = true;
+                        o.synthetic_wind = true;
+                    }
                     "--wind-particles" => o.wind_particles = args.next().and_then(|n| n.parse().ok()),
                     "--time-speed" => o.time_speed = args.next().and_then(|n| n.parse().ok()),
                     other => log::warn!("unknown argument: {other}"),
@@ -116,6 +132,11 @@ struct Running {
     particles: particles::Particles,
     wind_segments: Vec<particles::Segment>,
     wind_renderer: WindRenderer,
+    ocean: OceanLayer,
+    waves_uploaded: u64,
+    current_particles: particles::Particles,
+    current_segments: Vec<particles::Segment>,
+    current_renderer: WindRenderer,
     /// Selected ship id.
     selected: Option<u32>,
     egui_ctx: egui::Context,
@@ -304,6 +325,8 @@ impl Running {
         let wind_source = make_wind_source(wind_choice, &land_tex);
         let wind_renderer =
             WindRenderer::new(&gpu.device, gpu.config.format, crate::render::DEPTH_FORMAT);
+        let current_renderer =
+            WindRenderer::new(&gpu.device, gpu.config.format, crate::render::DEPTH_FORMAT);
         let ships_renderer =
             ShipsRenderer::new(&gpu.device, gpu.config.format, crate::render::DEPTH_FORMAT);
         let ship_source: Box<dyn ShipSource> =
@@ -333,6 +356,11 @@ impl Running {
             particles: particles::Particles::new(10_000),
             wind_segments: Vec::new(),
             wind_renderer,
+            ocean: OceanLayer::new(!opts.offline),
+            waves_uploaded: 0,
+            current_particles: particles::Particles::new(6_000),
+            current_segments: Vec::new(),
+            current_renderer,
             selected: opts.select,
             egui_ctx,
             egui_state,
@@ -344,6 +372,9 @@ impl Running {
             ui: {
                 let mut ui = UiState::new(backend);
                 ui.wind_choice = wind_choice;
+                ui.show_waves = opts.waves;
+                ui.show_currents = opts.currents;
+                ui.show_wind = !opts.no_wind;
                 if let Some(n) = opts.wind_particles {
                     ui.wind_particles = n;
                 }
@@ -383,12 +414,38 @@ impl Running {
                 radius: self.camera.view_radius(self.gpu.aspect()),
                 deg_per_px: self.camera.degrees_per_pixel(h),
                 max_lat: geo::MERCATOR_MAX_LAT,
+                px_per_sec_per_ms: 4.0,
             };
             self.particles
                 .update(self.wind_source.field(), &cap, self.ui.wind_particles, dt);
             self.particles.segments(&mut self.wind_segments);
         } else {
             self.wind_segments.clear();
+        }
+
+        // --- Ocean: waves overlay texture and current particles
+        self.ocean.update();
+        if self.ocean.waves_version != self.waves_uploaded {
+            self.waves_uploaded = self.ocean.waves_version;
+            if let Some(w) = &self.ocean.waves {
+                self.globe.set_waves(&self.gpu.queue, &w.height);
+            }
+        }
+        match (&self.ocean.currents, self.ui.show_currents) {
+            (Some(c), true) => {
+                let h = self.gpu.config.height as f32;
+                let cap = particles::ViewCap {
+                    center: self.camera.center,
+                    radius: self.camera.view_radius(self.gpu.aspect()),
+                    deg_per_px: self.camera.degrees_per_pixel(h),
+                    max_lat: geo::MERCATOR_MAX_LAT,
+                    px_per_sec_per_ms: 150.0,
+                };
+                self.current_particles
+                    .update(&c.field, &cap, self.ui.current_particles, dt);
+                self.current_particles.segments(&mut self.current_segments);
+            }
+            _ => self.current_segments.clear(),
         }
         if self.ui.follow_selected {
             if let Some(i) = self.selected_index() {
@@ -414,6 +471,23 @@ impl Running {
             source_name: self.ship_source.name(),
             wind_source_name: self.wind_source.name(),
             wind_at_center: self.wind_source.field().sample(self.camera.center),
+            ocean: ui::OceanUi {
+                waves_status: self.ocean.waves_status(),
+                currents_status: self.ocean.currents_status(),
+                wave_at_center: self.ocean.waves.as_ref().map(|w| {
+                    let c = self.camera.center;
+                    (
+                        w.height.sample_nearest(c.lat, c.lon),
+                        w.direction.sample_nearest(c.lat, c.lon),
+                        w.period.sample_nearest(c.lat, c.lon),
+                    )
+                }),
+                current_at_center: self
+                    .ocean
+                    .currents
+                    .as_ref()
+                    .map(|c| c.field.sample(self.camera.center)),
+            },
             clock: &mut self.clock,
             selected: &mut self.selected,
         };
@@ -459,6 +533,7 @@ impl Running {
                 grid_spacing_deg: self.ui.grid_spacing_deg,
                 center: self.camera.center,
                 morph: self.camera.morph(),
+                waves_opacity: if self.ui.show_waves { self.ui.waves_opacity } else { 0.0 },
             },
         );
 
@@ -474,6 +549,24 @@ impl Running {
                 viewport: [self.gpu.config.width as f32, self.gpu.config.height as f32],
                 pixels_per_point: full.pixels_per_point,
                 opacity: self.ui.wind_opacity,
+                speed_per_stop: 5.0,
+                width_pt: 1.4,
+            },
+        );
+        self.current_renderer.prepare(
+            &self.gpu.device,
+            &self.gpu.queue,
+            &WindFrame {
+                segments: &self.current_segments,
+                view_proj,
+                center: self.camera.center,
+                morph: self.camera.morph(),
+                altitude: self.camera.altitude,
+                viewport: [self.gpu.config.width as f32, self.gpu.config.height as f32],
+                pixels_per_point: full.pixels_per_point,
+                opacity: 0.9,
+                speed_per_stop: 0.25,
+                width_pt: 2.0,
             },
         );
         let selected_index = self.selected_index();
@@ -542,6 +635,7 @@ impl Running {
                 multiview_mask: None,
             });
             self.globe.draw(&mut pass);
+            self.current_renderer.draw(&mut pass);
             self.wind_renderer.draw(&mut pass);
             if show_ships {
                 self.ships_renderer.draw(&mut pass);

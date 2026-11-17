@@ -13,11 +13,38 @@ struct Globals {
     params: vec4<f32>,
     // x = center lon, y = center lat (radians), z = morph t, w reserved.
     morph: vec4<f32>,
+    // x = wave overlay opacity, y = wave height (m) that maps to 1.0 in the texture.
+    overlay: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var land_tex: texture_2d<f32>;
 @group(0) @binding(2) var land_sampler: sampler;
+// R = wave height / overlay.y, G = valid (ocean) mask; bilinear filtering keeps R/G exact.
+@group(0) @binding(3) var wave_tex: texture_2d<f32>;
+
+// Significant wave height (m) -> color (linear space).
+fn wave_color(h: f32) -> vec3<f32> {
+    let stops = array<vec4<f32>, 8>(
+        vec4<f32>(0.0, 0.10, 0.20, 0.45),
+        vec4<f32>(1.0, 0.00, 0.40, 0.65),
+        vec4<f32>(2.0, 0.00, 0.62, 0.60),
+        vec4<f32>(3.0, 0.35, 0.78, 0.25),
+        vec4<f32>(4.5, 0.95, 0.85, 0.15),
+        vec4<f32>(6.0, 1.00, 0.50, 0.10),
+        vec4<f32>(8.0, 0.88, 0.15, 0.12),
+        vec4<f32>(11.0, 0.75, 0.15, 0.65),
+    );
+    var c = stops[7].yzw;
+    for (var i = 0u; i < 7u; i++) {
+        if h < stops[i + 1u].x {
+            let f = clamp((h - stops[i].x) / (stops[i + 1u].x - stops[i].x), 0.0, 1.0);
+            c = mix(stops[i].yzw, stops[i + 1u].yzw, f);
+            break;
+        }
+    }
+    return c * c; // sRGB-ish -> linear
+}
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -73,6 +100,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let ice = max(smoothstep(-58.0, -64.0, lat_deg), smoothstep(73.0, 78.0, lat_deg));
     let land_color = mix(LAND_COLOR, ICE_COLOR, ice);
     var color = mix(OCEAN_COLOR, land_color, land);
+
+    // Wave height overlay over the ocean.
+    let wv = textureSample(wave_tex, land_sampler, uv).rg;
+    let wave_h = select(0.0, wv.r / max(wv.g, 1e-3) * globals.overlay.y, wv.g > 0.01);
+    let wave_a = globals.overlay.x * smoothstep(0.15, 0.6, wv.g) * (1.0 - land);
+    color = mix(color, wave_color(wave_h), wave_a);
 
     // Day / night terminator.
     let n = normalize(in.geo_normal);

@@ -6,12 +6,10 @@
 use crate::layers::wind::WindField;
 use anyhow::{bail, Context, Result};
 use grib::LatLons;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// GFS runs every 6 h; the 1° analysis is usually published 3.5–5 h after the cycle time.
 const PUBLISH_DELAY_HOURS: i64 = 4;
-const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cycle {
@@ -52,18 +50,7 @@ impl Cycle {
     }
 }
 
-/// `%LOCALAPPDATA%\earth-viz\cache` on Windows, `$XDG_CACHE_HOME`/`~/.cache` elsewhere,
-/// `./cache` as a last resort.
-pub fn cache_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")));
-    match base {
-        Some(b) => b.join("earth-viz").join("cache"),
-        None => PathBuf::from("cache"),
-    }
-}
+pub use super::fetch::cache_dir;
 
 /// Get the newest available cycle: from the disk cache if present, otherwise download it.
 /// Returns the decoded field and the cycle it belongs to.
@@ -106,18 +93,7 @@ pub fn fetch_latest(now_unix: i64, dir: &Path) -> Result<(WindField, Cycle)> {
 }
 
 fn download(url: &str) -> Result<Vec<u8>> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(60)))
-        .user_agent("earth-viz (open-source weather visualization)")
-        .build()
-        .into();
-    let mut resp = agent.get(url).call().context("HTTP request")?;
-    let mut bytes = Vec::new();
-    resp.body_mut()
-        .as_reader()
-        .take(MAX_FILE_BYTES)
-        .read_to_end(&mut bytes)
-        .context("reading body")?;
+    let bytes = super::fetch::http_get(url)?;
     if !bytes.starts_with(b"GRIB") {
         bail!("response is not a GRIB file ({} bytes)", bytes.len());
     }
@@ -125,19 +101,8 @@ fn download(url: &str) -> Result<Vec<u8>> {
 }
 
 /// Keep only the file in use (old cycles are not needed).
-fn prune_cache(dir: &Path, keep: &Path) {
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for e in entries.flatten() {
-            let p = e.path();
-            let is_ours = p
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("gfs_wind10m_") && n.ends_with(".grb2"));
-            if is_ours && p != keep {
-                let _ = std::fs::remove_file(p);
-            }
-        }
-    }
+fn prune_cache(_dir: &Path, keep: &Path) {
+    super::fetch::prune_cache("gfs_wind10m_", keep);
 }
 
 /// Decode UGRD/VGRD at 10 m from a GRIB2 file into a 1° WindField (lon -180..179, lat 90..-90).

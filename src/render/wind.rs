@@ -10,6 +10,7 @@ struct WindUniform {
     view_proj: [[f32; 4]; 4],
     morph: [f32; 4],
     viewport: [f32; 4],
+    style: [f32; 4],
 }
 
 #[repr(C)]
@@ -29,6 +30,10 @@ pub struct WindFrame<'a> {
     pub viewport: [f32; 2],
     pub pixels_per_point: f32,
     pub opacity: f32,
+    /// Speed (m/s) per color stop: 5 for wind, ~0.25 for ocean currents.
+    pub speed_per_stop: f32,
+    /// Line width in points.
+    pub width_pt: f32,
 }
 
 pub struct WindRenderer {
@@ -164,6 +169,7 @@ impl WindRenderer {
                 f.altitude,
             ],
             viewport: [f.viewport[0], f.viewport[1], f.pixels_per_point, f.opacity],
+            style: [f.speed_per_stop, f.width_pt, 0.0, 0.0],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
     }
