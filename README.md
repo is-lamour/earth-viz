@@ -1,154 +1,185 @@
-# earth-viz
+<div align="center">
 
-A 3D globe in Rust (wgpu + winit + egui) that will smoothly unfold into a flat
-Web Mercator map when zoomed in, with data layers on top (ships, wind, waves, currents, climate).
-It targets native Windows now and the browser (WASM/WebGL2) later.
+# 🌍 earth-viz
 
-Status: stages 1–6 are done: **globe**, **globe → flat map**, **test ships and routes**,
-**wind particles** (real NOAA GFS wind, or a synthetic field offline), **waves and currents**
-(NOAA data), **climate** (NASA GISTEMP temperature anomalies by year). See `TASK.md` for the roadmap.
+**A live 3D globe that unfolds into a flat map, with real wind, waves, ocean currents,
+climate data and shipping traffic on top.**
 
-Detailed documentation (in Russian) is in [`docs/`](docs/README.md): product overview,
-user guide, data sources, architecture and development notes.
+Written in Rust with `wgpu`. Runs at 60 FPS on integrated graphics. Uses only free, open data.
 
-## Build and run
+![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust)
+![wgpu](https://img.shields.io/badge/wgpu-30-blue)
+![Platform](https://img.shields.io/badge/platform-Windows-lightgrey?logo=windows)
+![License](https://img.shields.io/badge/license-MIT-green)
+
+<img src="docs/screenshots/globe-wind.png" alt="Globe with real NOAA GFS wind particles and shipping lanes over the Atlantic" width="900">
+
+</div>
+
+---
+
+## What it is
+
+earth-viz is an interactive Earth viewer that brings global weather, the ocean and maritime
+traffic into one smooth view. Spin the globe, zoom toward any point, and it unrolls into a
+Web Mercator map with no jumps or reloads. Then turn on the layers you care about:
+
+| Layer | What you see | Data |
+|---|---|---|
+| 💨 **Wind** | Thousands of flowing particles colored by speed, trails included | NOAA GFS 10 m analysis, refreshed every 6 h |
+| 🌊 **Waves** | Significant wave height heatmap, plus direction and period at any point | NOAA GFS-Wave (WAVEWATCH III) |
+| 🌀 **Currents** | Surface current particles that show eddies and the Gulf Stream | NOAA CoastWatch satellite altimetry |
+| 🌡️ **Climate** | Annual surface temperature anomaly for any year from 1880 to today | NASA GISTEMP v4 |
+| 🚢 **Ships** | Vessels sailing real sea lanes through Suez and Panama, with routes, speed and ETA | Simulated fleet, built for a live AIS feed |
+| 🌗 **Day / night** | Terminator that follows the simulated clock | Computed |
+
+Without a network connection it still works: it switches to a synthetic wind model
+(trade winds, westerlies, drifting cyclones) and keeps everything else that is local.
+
+## Screenshots
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/ship-selected.png" alt="Selected container ship on its Shanghai to New York route through the Panama Canal"></td>
+<td width="50%"><img src="docs/screenshots/waves.png" alt="Wave height over the North Atlantic"></td>
+</tr>
+<tr>
+<td><b>Ships.</b> Click any vessel to see its route, speed, course, distance sailed and ETA. The camera can follow it.</td>
+<td><b>Waves.</b> Significant wave height from NOAA WAVEWATCH III. Here the North Atlantic winter storms show up clearly.</td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/currents.png" alt="Gulf Stream meanders and eddies shown with current particles"></td>
+<td><img src="docs/screenshots/globe-to-map.png" alt="Globe halfway through unfolding into a flat map over the South China Sea"></td>
+</tr>
+<tr>
+<td><b>Currents.</b> Gulf Stream meanders and eddies from satellite altimetry.</td>
+<td><b>Globe → map.</b> Halfway through the unfold (t = 0.56) over the South China Sea, with wind on.</td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/climate-1910.png" alt="Temperature anomaly in 1910, mostly blue"></td>
+<td><img src="docs/screenshots/climate-2024.png" alt="Temperature anomaly in 2024, mostly red"></td>
+</tr>
+<tr>
+<td><b>Climate, 1910.</b> Annual anomaly vs the 1951–1980 baseline.</td>
+<td><b>Climate, 2024.</b> The same view, 114 years later.</td>
+</tr>
+</table>
+
+## Highlights
+
+- **A seamless globe ↔ map morph.** Every vertex is computed both on the sphere and on the
+  Mercator plane, and one shader blends them. Picking runs through a CPU copy of the same math,
+  so clicks land correctly at any stage of the transition.
+- **Built for weak GPUs.** Ships, routes and wind trails are each drawn in one instanced draw call.
+  Particles run on the CPU because WebGL2 has no compute shaders, so the browser port stays
+  possible. DX12 and OpenGL backends are both supported.
+- **No paid APIs and no C dependencies.** GRIB2 (including JPEG2000) and OPeNDAP are decoded in
+  pure Rust. Downloads run in background threads and are cached on disk, and the app falls back
+  gracefully when a server is down.
+- **Stays fast.** It holds 60 FPS with 30,000 wind particles on Intel UHD integrated graphics,
+  and about 48 FPS with 20,000 ships plus 15,000 particles.
+
+## Quick start
 
 Requirements:
-- Rust stable (MSVC toolchain on Windows).
-- Visual Studio Build Tools with the "Desktop development with C++" workload. It provides `link.exe`.
+- [Rust](https://rustup.rs/) stable (MSVC toolchain on Windows)
+- Visual Studio Build Tools with the **Desktop development with C++** workload, which provides `link.exe`
 
-```
+```sh
+git clone https://github.com/is-lamour/earth-viz.git
+cd earth-viz
 cargo run --release
 ```
 
-Controls:
-- Drag with the left mouse button to rotate the globe or pan the map (with inertia).
-- The wheel zooms toward the cursor. Below zoom 3 you see a globe. Between zoom 3 and 5 it
-  flattens smoothly, and above zoom 5 it is a flat Web Mercator map (latitude limited to ±85°).
-- Click a ship to select it. Its route is highlighted and the "Ship" panel shows name, speed,
-  course, sailed distance and ETA. "Follow with camera" keeps the ship centered.
-- The main panel toggles the graticule, day/night, wind particles, ships and routes, and sets
-  the simulation speed (pause, ×1 … ×10k). Day/night and the wind field follow the simulated clock.
-  The Wind section shows wind speed and direction at the view center and the color scale.
-- The Ocean section turns on the wave height overlay and current particles, and shows waves
-  (height, direction, period) and current at the view center. Both are off by default.
-- The Climate section shows the annual surface temperature anomaly vs 1951–1980 for a year from
-  1880 to the latest one (slider plus `<` `>` buttons), the global mean and the value at the view
-  center. Each year is downloaded on first use (10–20 s, the server is slow) and then cached.
+The first launch downloads about 2 MB of wind and wave data. Currents and climate data load
+when you turn those layers on. Everything is cached in `%LOCALAPPDATA%\earth-viz\cache`.
 
-Options:
+## Controls
+
+| Action | How |
+|---|---|
+| Rotate the globe / pan the map | Drag with the left mouse button (with inertia) |
+| Zoom | Mouse wheel, toward the cursor. Below zoom 3 you see a globe, between 3 and 5 it flattens, above 5 it is a flat map |
+| Select a ship | Click it. The **Ship** panel shows details and a *Follow with camera* option |
+| Layers, time speed | The main panel: graticule, day/night, wind, ocean, climate, ships, simulation speed from pause to ×10k |
+
+## Command-line options
 
 | Flag / env | Meaning |
 |---|---|
-| `--gl` | Force the OpenGL backend (fallback path for weak or old GPUs) |
-| `WGPU_BACKEND=vulkan\|dx12\|gl` | Choose the backend through the environment |
-| `--bench N` | Render N frames, log the average FPS and exit |
-| `--screenshot out.bmp` | Render 120 frames, save the last one as BMP and exit |
-| `--view LAT,LON,KM` | Start the camera above a point at the given altitude in km |
-| `--ships N` | Number of test ships (default 40) |
-| `--select ID` | Preselect a ship by id |
 | `--offline` | No network access: synthetic wind, no waves or currents |
-| `--waves`, `--currents`, `--no-wind` | Layers on/off at start |
+| `--waves`, `--currents`, `--no-wind` | Turn layers on or off at start |
 | `--climate YEAR` | Show the temperature anomaly for YEAR at start |
-| `--synthetic-wind` | Start with the synthetic wind (no network access) |
+| `--synthetic-wind` | Start with the synthetic wind model |
+| `--view LAT,LON,KM` | Start the camera above a point at the given altitude in km |
+| `--ships N` | Number of simulated ships (default 40) |
+| `--select ID` / `--follow` | Preselect a ship / keep the camera on it |
 | `--wind-particles N` | Number of wind particles (default 8000, up to 30000 in the UI) |
 | `--time-speed X` | Initial simulation speed (simulated seconds per real second) |
+| `--gl` | Force the OpenGL backend (for old or weak GPUs) |
+| `WGPU_BACKEND=vulkan\|dx12\|gl` | Choose the backend through the environment |
+| `--bench N` | Render N frames, log the average FPS and exit |
+| `--screenshot out.bmp` | Render 120 frames (or `--bench N`), save the last one and exit |
 | `RUST_LOG=debug` | More logging |
 
-Default backend order on Windows is DX12, then OpenGL. Vulkan is opt-in (`WGPU_BACKEND=vulkan`)
-because the Intel UHD Vulkan driver on the dev machine crashes during device creation.
+The screenshots above were made with these flags, for example:
 
-Measured on Intel UHD Graphics (integrated), 1600×1000, about 60 FPS (vsync) on both DX12 and GL
-with the defaults (40 ships, 8000 wind particles). DX12 holds 60 FPS up to 30,000 particles.
-GL drops to about 57 FPS at 15–20k particles and 42 FPS at 30k. 20,000 ships plus 15,000 particles
-run at about 48 FPS. All layers together (wind, waves, currents, 40 ships) run at 60 FPS on DX12
-and about 58 FPS on GL.
+```sh
+cargo run --release -- --select 7 --follow --view 0,0,5000 --bench 600 --screenshot ship.bmp
+```
 
-## Code layout
+The default backend order on Windows is DX12, then OpenGL. Vulkan is opt-in because some
+Intel UHD Vulkan drivers crash during device creation.
 
-- `src/lib.rs`: `run()` entry point. `src/main.rs` is a thin wrapper.
-- `src/app.rs`: window, event loop (`winit` 0.30 `ApplicationHandler`), frame orchestration, ship picking.
-- `src/render/`:
-  - `mod.rs`: wgpu context.
-  - `projection.wgsl`: the globe ↔ map morph, shared by all shaders.
-  - `globe.rs` / `globe.wgsl`: one mesh, one shader; each vertex is computed on the sphere and on
-    the Mercator plane and blended by `t`.
-  - `ships.rs` / `ships.wgsl`: ships as instanced arrows (one draw call), routes as instanced
-    screen-space line segments (one draw call). Sailed distance per ship comes from a small
-    texture. Points behind the globe's horizon are hidden analytically.
-- `src/projection.rs`: CPU mirror of the morph (used for picking). Positions are in a local frame
-  around the camera center, so the sphere and the map agree near the center and the transition
-  has no jumps.
-- `src/camera.rs`: camera above the center point. Drag/inertia, smoothed zoom anchored at the cursor.
-- `src/geo.rs`: lat/lon ↔ xyz ↔ Mercator, great-circle distance/interpolation/bearing, subsolar point.
-- `src/data/land.rs`: GeoJSON parsing and anti-aliased scanline rasterization into a 2048×1024
-  land-coverage mask. The shader thresholds the filtered mask, so coastlines stay smooth when zoomed in.
-- `src/layers/ships/`:
-  - `mod.rs`: `Ship` and the `ShipSource` trait. A live AIS source (e.g. AISStream.io) can
-    implement the same trait instead of the generator.
-  - `sea_routes.rs`: a hand-made sea-lane network (ports, capes, straits, Suez and Panama canals).
-    Routes are shortest paths over great-circle edges. A test checks that no open-water edge
-    crosses land in the Natural Earth mask.
-  - `test_ships.rs`: `TestShips`, fictional ships on 29 real lanes. They sail, wait 12 h in port
-    and sail back.
-- `src/layers/wind/`:
-  - `mod.rs`: `WindField`, a 1°×1° u/v grid in the same shape as GFS / Open-Meteo data, with
-    bilinear sampling. Also the `WindSource` trait, which a real data source will implement.
-  - `synthetic.rs`: `SyntheticWind` with trade winds, westerlies, polar easterlies, drifting
-    meanders and six cyclones (counter-clockwise in the north, clockwise in the south), and
-    weaker wind over land. The grid is recomputed every 15 simulated minutes.
-  - `gfs_source.rs`: `GfsWind`, the latest NOAA GFS analysis. It downloads in a background thread,
-    shows the synthetic field until the data arrives (or if the download fails), and checks for a
-    newer cycle every 30 minutes.
-  - `particles.rs`: flow particles with trails, simulated on the CPU (WebGL2 has no compute
-    shaders). Particles live in a cap that covers the current view, so density and on-screen
-    speed don't depend on zoom.
-- `src/render/wind.rs` / `wind.wgsl`: all particle trail segments in one instanced draw, colored by speed.
-- `src/data/fetch.rs`: shared HTTP GET (gzip, timeout, size limit), cache directory, and
-  `Fetcher`, a background job that refreshes periodically and retries after errors.
-- `src/data/waves.rs`: NOAA GFS-Wave (WAVEWATCH III) 0.25° analysis: significant wave height,
-  peak direction and period. GRIB2 with JPEG2000 packing, decoded in pure Rust (`hayro`), binned
-  to 0.5°, ~1.8 MB per 6-hourly cycle.
-- `src/data/currents.rs`: geostrophic surface currents (ugos/vgos) from the NOAA CoastWatch
-  ERDDAP dataset `nesdisSSH1day`. The query uses stride 4 (~1°), and u and v are fetched in
-  parallel. The dataset lags real time by several weeks. The server is slow (~40 s on first
-  load), so data is cached for 12 h.
-- `src/data/climate.rs`: NASA GISTEMP v4 (1200 km, land+ocean, 2°) through the NOAA PSL OPeNDAP
-  mirror (data.giss.nasa.gov was unreachable from the dev machine). It requests only the 12 months
-  of a year (~780 KB, binary `.dods`, parsed by hand), averages them per cell, and caches the
-  annual grid on disk.
-- `src/layers/climate.rs`: loads the selected year on demand (one request at a time, the latest
-  wish wins); the globe shader draws it as a diverging blue–red overlay with a thin coastline.
-- `src/data/grid.rs`: scalar lat/lon grid and binning of scattered points (circular mean for directions).
-- `src/layers/ocean.rs`: ocean layer state; waves go to the globe shader as an overlay texture
-  (height + ocean mask, so coastlines blend cleanly), and currents reuse the particle system.
-- `src/data/gfs.rs`: picks the GFS cycle (runs every 6 h, published ~4 h later, falls back to
-  older cycles) and downloads only 10 m UGRD/VGRD at 1° through the NOMADS GRIB filter
-  (~150 KB per cycle). It keeps the file in a disk cache and decodes GRIB2 with the `grib` crate
-  (pure Rust, no C libraries). Cache: `%LOCALAPPDATA%\earth-viz\cache` on Windows; only the
-  current cycle is kept.
-- `src/sim.rs`: simulation clock and UTC formatting.
-- `src/ui.rs`: egui panels.
+## Under the hood
 
-With many ships (over 100k route segments) identical routes are drawn once, and only the selected
-ship's route shows the sailed/remaining split. With few ships every route shows it.
+```
+src/
+├── app.rs          window, event loop, frame orchestration, ship picking
+├── camera.rs       orbit camera: drag, inertia, zoom anchored at the cursor
+├── projection.rs   CPU mirror of the globe ↔ map morph
+├── geo.rs          lat/lon ↔ xyz ↔ Mercator, great circles, subsolar point
+├── render/         wgpu pipelines and WGSL shaders (globe, ships, particles)
+├── data/           HTTP fetch + disk cache, GFS / GFS-Wave / CoastWatch / GISTEMP decoders
+├── layers/         wind (real + synthetic + particles), ocean, climate, ships + sea-lane graph
+├── sim.rs          simulation clock
+└── ui.rs           egui panels
+```
 
-Dependencies: wgpu 30, winit 0.30.13, egui/egui-wgpu/egui-winit 0.37. These versions are mutually compatible.
+Stack: **wgpu 30**, **winit 0.30**, **egui 0.37**, `glam`, `grib` (pure-Rust GRIB2), `ureq`.
+
+More documentation:
+- [docs/code-layout.md](docs/code-layout.md): a module-by-module map of the code (English)
+- [docs/](docs/README.md): product overview, user guide, data sources, architecture and
+  development notes (Russian)
 
 ## Data sources and licenses
 
 | Data | Source | License |
 |---|---|---|
-| Land polygons `assets/ne_110m_land.geojson` | [Natural Earth](https://www.naturalearthdata.com/) 1:110m | Public domain |
-| Port and sea-lane coordinates | Approximate positions entered by hand | — |
-| Ships | Generated (fictional names, simulated movement) | — |
-| Wind (real) | [NOAA NCEP GFS](https://www.nco.ncep.noaa.gov/pmb/products/gfs/) 1° analysis, 10 m wind, via [NOMADS](https://nomads.ncep.noaa.gov/) | Public domain (US government work) |
-| Wind (offline) | Synthetic, generated at runtime | — |
-| Waves | [NOAA NCEP GFS-Wave (WAVEWATCH III)](https://polar.ncep.noaa.gov/waves/) 0.25° analysis via NOMADS | Public domain (US government work) |
-| Temperature anomalies | [NASA GISS GISTEMP v4](https://data.giss.nasa.gov/gistemp/), distributed by [NOAA PSL](https://psl.noaa.gov/data/gridded/data.gistemp.html) | Public domain (US government work) |
-| Currents | [NOAA CoastWatch](https://coastwatch.noaa.gov/) ERDDAP `nesdisSSH1day`, geostrophic currents from satellite altimetry | Public domain (US government work) |
+| Land polygons | [Natural Earth](https://www.naturalearthdata.com/) 1:110m (embedded) | Public domain |
+| Wind | [NOAA NCEP GFS](https://www.nco.ncep.noaa.gov/pmb/products/gfs/) 1° analysis, 10 m, via [NOMADS](https://nomads.ncep.noaa.gov/) | Public domain (US Gov) |
+| Waves | [NOAA GFS-Wave / WAVEWATCH III](https://polar.ncep.noaa.gov/waves/) 0.25° via NOMADS | Public domain (US Gov) |
+| Currents | [NOAA CoastWatch](https://coastwatch.noaa.gov/) ERDDAP `nesdisSSH1day` (geostrophic, from altimetry) | Public domain (US Gov) |
+| Temperature anomalies | [NASA GISS GISTEMP v4](https://data.giss.nasa.gov/gistemp/) via [NOAA PSL](https://psl.noaa.gov/data/gridded/data.gistemp.html) | Public domain (US Gov) |
+| Ports and sea lanes | Approximate positions entered by hand | — |
+| Ships | Simulated (fictional names and movement) | — |
 
-Land and routes are embedded into the binary. Network access is used only for wind, waves,
-currents and climate data (native build, HTTPS via `ureq`). Without network the app falls back to the synthetic
-wind and shows waves/currents as unavailable.
-Wind is the analysis for the latest cycle; the simulated clock does not change it.
+Notes: the wind is the latest analysis cycle, so the simulated clock does not change it.
+The currents dataset lags real time by several weeks.
+
+## Roadmap
+
+- [x] Globe with land mask, graticule, day/night
+- [x] Smooth globe → flat map transition
+- [x] Ships and routes on a real sea-lane network
+- [x] Wind particles (real NOAA GFS + synthetic fallback)
+- [x] Waves and ocean currents
+- [x] Climate anomalies by year
+- [ ] Browser build (WASM / WebGL2)
+- [ ] Live AIS ship positions (the `ShipSource` trait is ready for it)
+
+## License
+
+The code is released under the [MIT License](LICENSE). The data used at runtime comes from the
+public-domain sources listed above.

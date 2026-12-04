@@ -2,6 +2,12 @@
 name = "earth-viz"
 version = "0.1.0"
 edition = "2021"
+description = "A live 3D globe that unfolds into a flat map, with real wind, waves, currents, climate data and ships"
+license = "MIT"
+readme = "README.md"
+keywords = ["globe", "map", "weather", "wgpu", "visualization"]
+categories = ["visualization", "science::geo", "graphics"]
+publish = false
 
 [dependencies]
 anyhow = "1.0.104"

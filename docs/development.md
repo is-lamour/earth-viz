@@ -57,7 +57,7 @@ GFS_SAMPLE=путь\к\gfs.grb2 WAVE_SAMPLE=путь\к\wave.grb2 cargo test --r
   и выйти.
 - `--screenshot файл.bmp` — сохранить последний кадр. Работает на DX12 и Vulkan; на OpenGL
   поверхность нельзя прочитать, и ключ игнорируется.
-- `--view ШИРОТА,ДОЛГОТА,КМ`, `--select ID`, `--climate ГОД`, `--waves`, `--currents`,
+- `--view ШИРОТА,ДОЛГОТА,КМ`, `--select ID --follow`, `--climate ГОД`, `--waves`, `--currents`,
   `--no-wind`, `--offline` — воспроизводимая сцена для скриншота.
 
 Пример: проверить переход в карту у Гибралтара на OpenGL:

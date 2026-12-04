@@ -47,6 +47,8 @@ pub struct Options {
     pub ships: Option<usize>,
     /// Preselect a ship by id (`--select ID`), handy for screenshots.
     pub select: Option<u32>,
+    /// Keep the camera on the selected ship from the start (`--follow`, used with `--select`).
+    pub follow: bool,
     /// Initial simulation speed (`--time-speed X`).
     pub time_speed: Option<f64>,
     /// Number of wind particles (`--wind-particles N`).
@@ -84,6 +86,7 @@ impl Options {
                     }
                     "--ships" => o.ships = args.next().and_then(|n| n.parse().ok()),
                     "--select" => o.select = args.next().and_then(|n| n.parse().ok()),
+                    "--follow" => o.follow = true,
                     "--synthetic-wind" => o.synthetic_wind = true,
                     "--waves" => o.waves = true,
                     "--currents" => o.currents = true,
@@ -383,6 +386,7 @@ impl Running {
                 ui.show_waves = opts.waves;
                 ui.show_currents = opts.currents;
                 ui.show_wind = !opts.no_wind;
+                ui.follow_selected = opts.follow && opts.select.is_some();
                 if let Some(y) = opts.climate_year {
                     ui.show_climate = true;
                     ui.climate_year = y;
